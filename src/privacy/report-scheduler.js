@@ -143,3 +143,23 @@ export async function advanceSchedule(io,{inventory,report,remediate,clock=Date.
   if(!await save(io,owner,actions.length?next:idle(next)))return {status:'held'};
   return {status:actions.length?'pending':verified?'idle':'held',reported:batch.length,actions:actions.length};
 }
+
+// Acknowledge only the first durable action in an interrupted remediation.
+// This never sends, repeats a mutation, clears a cycle hold or reopens writes.
+// The caller must prove quiescence, authority and complete absence, and supply
+// a journal whose CAS is atomically fenced by the same maintenance owner.
+export async function confirmInterruptedRemediation(io,{expected,verifyAbsent,clock=Date.now}={}){
+  if(!expected||typeof verifyAbsent!=='function')return {status:'blocked'};
+  const old=await io.read();
+  if(!old||!sameRecordValue(old,expected))return {status:'held'};
+  const s=validate(old.payload);
+  if(s.phase!=='remediating')return {status:'held'};
+  const now=nowFor(clock,s.clock),action=s.actions[0];
+  if(await verifyAbsent(structuredClone(action))!==true)return {status:'held'};
+  const actions=s.actions.slice(1);
+  const next={...s,clock:nowFor(clock,now),phase:'pending',actions,
+    entries:s.entries.filter(e=>e.accountId!==action.accountId),
+    batch:s.batch.filter(e=>e.accountId!==action.accountId)};
+  if(!await save(io,old,actions.length?next:idle(next)))return {status:'held'};
+  return {status:'acknowledged',phase:actions.length?'pending':s.reportHold===CYCLE_HOLD?'cycle-held':'idle'};
+}

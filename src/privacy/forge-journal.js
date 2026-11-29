@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { sameRecordValue } from '../shared/record-equality.js';
+import { CONTROL_KEY } from './managed-writes.js';
 export const JOB_ENTITY='scopeproof-privacy-job';
 export const FIXTURE_JOB_KEY='privacy-fixture:v2:journal';
 // Key is fixed and never taken from a request. Forge storage is installation
 // scoped. The new entity is separate from actual review storage.
-function createJournal({kvs,Filter,FilterConditions},key) {
+function createJournal({kvs,Filter,FilterConditions},key,owner=null) {
+  if(owner!==null&&(owner?.payload?.phase!=='maintenance'||typeof owner.revision!=='string'||typeof owner.token!=='string'))throw Error('PRIVACY_JOURNAL_OWNER');
   const eq=FilterConditions.equalTo??FilterConditions.equalsTo;
   if(typeof eq!=='function')throw Error('PRIVACY_CAS_UNAVAILABLE');
   const entity=()=>kvs.entity(JOB_ENTITY);
@@ -21,6 +23,7 @@ function createJournal({kvs,Filter,FilterConditions},key) {
   return {
     read,
     async create(payload){
+      if(owner!==null)throw Error('PRIVACY_FENCED_JOURNAL_CREATE');
       const value={revision:'0',token:randomUUID(),payload};
       try{await entity().set(key,value,{keyPolicy:'FAIL_IF_EXISTS'});return true;}
       catch{return receipt(value);}
@@ -29,7 +32,11 @@ function createJournal({kvs,Filter,FilterConditions},key) {
       if(Number(old.revision)===Number.MAX_SAFE_INTEGER)throw Error('PRIVACY_JOURNAL_CAPACITY');
       const value={revision:String(Number(old.revision)+1),token:randomUUID(),payload};
       const conditions=new Filter().and('revision',eq.call(FilterConditions,old.revision)).and('token',eq.call(FilterConditions,old.token));
-      try{await kvs.transact().set(key,value,{entityName:JOB_ENTITY,conditions}).execute();return true;}
+      try{
+        let tx=kvs.transact();
+        if(owner)tx=tx.check(CONTROL_KEY,{entityName:JOB_ENTITY,conditions:new Filter().and('revision',eq.call(FilterConditions,owner.revision)).and('token',eq.call(FilterConditions,owner.token))});
+        await tx.set(key,value,{entityName:JOB_ENTITY,conditions}).execute();return true;
+      }
       catch{return receipt(value);}
     }
   };
@@ -38,7 +45,7 @@ function createJournal({kvs,Filter,FilterConditions},key) {
 export const SCHEDULE_JOB_KEY='privacy-schedule:v1:ledger';
 export function createFixtureJournal(deps){return createJournal(deps,FIXTURE_JOB_KEY);}
 // Separate fixed key; not instantiated by a live handler.
-export function createScheduleJournal(deps){return createJournal(deps,SCHEDULE_JOB_KEY);}
+export function createScheduleJournal(deps,owner=null){return createJournal(deps,SCHEDULE_JOB_KEY,owner);}
 
 export const E2E_JOB_KEY='privacy-e2e:v1:receipt';
 export const E2E_SCHEDULE_KEY='privacy-e2e:v1:schedule';
