@@ -6,13 +6,14 @@ import { fixtureAllowed,runFixture } from './fixture.js';
 import { runE2eFixture } from './e2e-fixture.js';
 import { runManagedFixture } from './managed-fixture.js';
 import { runTransportProbe } from './transport-probe.js';
-import { createTransportFixtureJournal } from './forge-journal.js';
+import { createTransportFixtureJournal,createClassifiedTransportFixtureJournal } from './forge-journal.js';
+import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
-  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport')return {statusCode:204};
+  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified')return {statusCode:204};
   try {
     const context=getAppContext();
     if(!fixtureAllowed(context,process.env)){
@@ -22,6 +23,16 @@ export async function handler() {
     if(mode==='inventory'){
       const result=await inventoryStorage(createPrivacyInventoryAdapter({kvs,WhereConditions}));
       console.info('PRIVACY_INVENTORY_COUNTS',{accounts:result.accounts.length,records:result.records.length});
+    }else if(mode==='fixture-transport-classified'){
+      const deps={kvs,Filter,FilterConditions};
+      // Same canonical path as the SDK helper. Keep the public safe Route.
+      const client=asApp();
+      const request=typeof client.requestAtlassian==='function'?accounts=>client.requestAtlassian(route`/app/report-accounts`,{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({accounts})
+      }):undefined;
+      const result=await runClassifiedTransportProbe({priorJournal:createTransportFixtureJournal(deps),journal:createClassifiedTransportFixtureJournal(deps),request},context,process.env);
+      console.info('PRIVACY_CLASSIFIED_TRANSPORT_STATE',result);
+      if(result.status!=='complete')return {statusCode:500};
     }else if(mode==='fixture-transport'){
       const client=asApp();
       const request=typeof client.requestAtlassian==='function'?accounts=>client.requestAtlassian(route`/app/report-accounts/`,{

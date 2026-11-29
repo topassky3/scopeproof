@@ -50,3 +50,6 @@ export function createManagedFixtureJournal(deps){return createJournal(deps,MANA
 
 export const TRANSPORT_FIXTURE_JOB='privacy-transport:v1:receipt';
 export function createTransportFixtureJournal(deps){return createJournal(deps,TRANSPORT_FIXTURE_JOB);}
+
+export const CLASSIFIED_TRANSPORT_FIXTURE_JOB='privacy-transport:v2:receipt';
+export function createClassifiedTransportFixtureJournal(deps){return createJournal(deps,CLASSIFIED_TRANSPORT_FIXTURE_JOB);}
