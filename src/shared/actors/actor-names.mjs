@@ -1,3 +1,4 @@
+import { isOperationMarker } from './operation-marker.mjs';
 /** Pure actor projection: stable ids remain authoritative in persisted audit records. */
 const validId = id => typeof id === 'string' && id.length <= 128 && /^[a-zA-Z0-9:_-]+$/.test(id)
   && (id.includes(':') || /^[a-fA-F0-9]{20,}$/.test(id));
@@ -32,6 +33,7 @@ export function extractUserNames(result, requestedIds) {
 
 export function actorLabel(actor, names = {}) {
   if (!actor) return 'Not recorded';
+  if (isOperationMarker(actor)) return 'Authorized operation · identity not recorded';
   if (actor === 'privacy-erased' || /^privacy-erased\/[a-f0-9-]{36}$/.test(actor)) return 'Actor erased';
   const name = names[actor];
   if (typeof name === 'string' && name.trim()) return name.trim();
