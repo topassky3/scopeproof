@@ -44,3 +44,6 @@ export const E2E_JOB_KEY='privacy-e2e:v1:receipt';
 export const E2E_SCHEDULE_KEY='privacy-e2e:v1:schedule';
 export function createE2eJournal(deps){return createJournal(deps,E2E_JOB_KEY);}
 export function createE2eSchedule(deps){return createJournal(deps,E2E_SCHEDULE_KEY);}
+
+export const MANAGED_FIXTURE_JOB='privacy-managed-fixture:v1:receipt';
+export function createManagedFixtureJournal(deps){return createJournal(deps,MANAGED_FIXTURE_JOB);}

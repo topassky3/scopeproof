@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {runManagedFixture,MANAGED_FIXTURE_PREFIX} from '../src/privacy/managed-fixture.js';
+import {MANAGED_FIXTURE_JOB} from '../src/privacy/forge-journal.js';
 import {createManagedWrites,CONTROL_KEY} from '../src/privacy/managed-writes.js';
 import {createCesAdapter} from '../src/ces-adapter.js';
 import {createReviewStore} from '../src/review-store.js';
@@ -11,7 +13,7 @@ function mock(){
  let before,lose=false;
  class Filter{constructor(){this.conditions=[]}and(k,v){this.conditions.push([k,v]);return this}}
  const FilterConditions={equalTo:v=>({eq:v}),notExists:()=>({missing:true})};
- const kvs={entity(n){const s=stores[n];return {async get(k){return structuredClone(s.get(k));},async set(k,v,o){if(o?.keyPolicy==='FAIL_IF_EXISTS'&&s.has(k))throw Error('exists');s.set(k,structuredClone(v));}};},async get(k){return structuredClone(legacy.get(k));},
+ const kvs={entity(n){const s=stores[n];return {async get(k){return structuredClone(s.get(k));},async set(k,v,o){if(o?.keyPolicy==='FAIL_IF_EXISTS'&&s.has(k))throw Error('exists');s.set(k,structuredClone(v));},async delete(k){s.delete(k);}};},async get(k){return structuredClone(legacy.get(k));},
  transact(){const ops=[];const b={set(k,v,o){ops.push({k,v,o});return b;},check(k,o){ops.push({k,o});return b;},async execute(){
   if(before){const f=before;before=null;await f();}
   for(const {k,o} of ops){const cur=stores[o.entityName].get(k);if(!o.conditions.conditions.every(([key,p])=>p.missing?cur?.[key]===undefined:cur?.[key]===p.eq))throw Error('condition');}
@@ -85,4 +87,32 @@ test('Managed: reinitialization cannot overwrite existing control',async()=>{
  const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');
  await assert.rejects(m.control.initialize([],async()=>true),/ALREADY_EXISTS/);
  assert.deepEqual((await m.control.read()).payload.keys,['review:1']);
+});
+
+const fixtureId='00000000-0000-0000-0000-000000000001';
+const fixtureContext={environmentType:'DEVELOPMENT',installationAri:{installationId:fixtureId,toString:()=> 'ari:cloud:ecosystem::installation/'+fixtureId}};
+const fixtureEnv={SCOPEPROOF_PRIVACY_MODE:'fixture-managed',SCOPEPROOF_PRIVACY_FIXTURE_INSTALLATION:fixtureId};
+test('Managed Cloud fixture: executes production adapter through scoped keys and retains only receipt',async()=>{
+ const m=mock(),stages=[];
+ const realControl={sentinel:'real control'},realReview={sentinel:'real review'};
+ m.stores[JOB].set(CONTROL_KEY,realControl);m.stores[REVIEW].set('review:900000003',realReview);
+ const r=await runManagedFixture(m.deps,fixtureContext,fixtureEnv,s=>stages.push(s));
+ assert.deepEqual(r,{status:'complete',registered:2,atomicCreate:true,rollback:true,maintenanceFence:true,tokenFence:true,reopened:true,cleaned:true});
+ assert.deepEqual([...m.stores[REVIEW].entries()],[['review:900000003',realReview]]);
+ assert.deepEqual([...m.stores[JOB].keys()],[CONTROL_KEY,MANAGED_FIXTURE_JOB]);
+ assert.deepEqual(m.stores[JOB].get(CONTROL_KEY),realControl);
+ assert.equal(stages.length,7);
+ const second=[];assert.deepEqual(await runManagedFixture(m.deps,fixtureContext,fixtureEnv,s=>second.push(s)),r);assert.deepEqual(second,[]);
+});
+test('Managed Cloud fixture: guard prevents access when disabled or wrong installation',async()=>{
+ const m=mock();for(const [c,e] of [[fixtureContext,{...fixtureEnv,SCOPEPROOF_PRIVACY_MODE:'disabled'}],[{...fixtureContext,environmentType:'PRODUCTION'},fixtureEnv],[fixtureContext,{...fixtureEnv,SCOPEPROOF_PRIVACY_FIXTURE_INSTALLATION:'wrong'}]]){
+  assert.deepEqual(await runManagedFixture(m.deps,c,e),{status:'disabled'});
+ }assert.equal(m.stores[JOB].size,0);assert.equal(m.stores[REVIEW].size,0);
+});
+test('Managed Cloud fixture: occupied synthetic key is retained, no reseed',async()=>{
+ const m=mock(),k=MANAGED_FIXTURE_PREFIX+'review:900000004';
+ m.stores[REVIEW].set(k,{sentinel:true});
+ await assert.rejects(runManagedFixture(m.deps,fixtureContext,fixtureEnv),/OCCUPIED/);
+ assert.deepEqual(m.stores[REVIEW].get(k),{sentinel:true});
+ assert.deepEqual(await runManagedFixture(m.deps,fixtureContext,fixtureEnv),{status:'held'});
 });
