@@ -1,0 +1,135 @@
+import { isAccountId } from './review-data.js';
+import { reportInventory } from './cycle.js';
+import { sameRecordValue } from '../shared/record-equality.js';
+
+export const MAX_SCHEDULE_ACCOUNTS=500;
+const MAX_BATCH=90,MAX_BYTES=220*1024;
+const time=n=>Number.isSafeInteger(n)&&n>=0;
+const phases=new Set(['idle','sending','pending','remediating']);
+const statuses=new Set(['closed','updated']);
+function stamp(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value)
+    throw Error('PRIVACY_SCHEDULE_TIMESTAMP');
+  return Date.parse(value);
+}
+function validate(s){
+  if(!s||s.schema!==1||!phases.has(s.phase)||!time(s.clock)||!time(s.notBefore)||
+     !Array.isArray(s.entries)||s.entries.length>MAX_SCHEDULE_ACCOUNTS||
+     !Array.isArray(s.batch)||!Array.isArray(s.actions)||s.batch.length>MAX_BATCH||
+     Buffer.byteLength(JSON.stringify(s),'utf8')>MAX_BYTES)throw Error('PRIVACY_SCHEDULE_INVALID');
+  const ids=new Set();
+  for(const e of s.entries){
+    if(!isAccountId(e?.accountId)||ids.has(e.accountId)||!time(e.dueAt)||stamp(e.updatedAt)>s.clock)throw Error('PRIVACY_SCHEDULE_INVALID_ENTRY');
+    ids.add(e.accountId);
+  }
+  const batchIds=new Set();
+  for(const e of s.batch){
+    if(!ids.has(e?.accountId)||batchIds.has(e.accountId)||stamp(e.updatedAt)>s.clock||
+      !s.entries.some(x=>x.accountId===e.accountId&&x.updatedAt===e.updatedAt))
+      throw Error('PRIVACY_SCHEDULE_INVALID_BATCH');
+    batchIds.add(e.accountId);
+  }
+  const actionIds=new Set();
+  for(const e of s.actions){
+    if(!batchIds.has(e?.accountId)||actionIds.has(e.accountId)||!statuses.has(e.status))
+      throw Error('PRIVACY_SCHEDULE_INVALID_ACTION');
+    actionIds.add(e.accountId);
+  }
+  if(s.phase==='idle'&&(s.batch.length||s.actions.length)||
+     s.phase==='sending'&&(!s.batch.length||s.actions.length)||
+     ['pending','remediating'].includes(s.phase)&&!s.actions.length)
+    throw Error('PRIVACY_SCHEDULE_INVALID_PHASE');
+  return s;
+}
+export function newSchedule(now=Date.now()){
+  return validate({schema:1,phase:'idle',clock:now,notBefore:now,entries:[],batch:[],actions:[]});
+}
+function idle(s){return {...s,phase:'idle',batch:[],actions:[]};}
+async function save(io,old,payload){
+  validate(payload);
+  return await io.compareAndSet(old,payload)===true;
+}
+function nowFor(clock,minimum){
+  const n=clock();
+  if(!time(n)||n<minimum)throw Error('PRIVACY_SCHEDULE_CLOCK');
+  return n;
+}
+// Only a server-side caller with a verified COMPLETE inventory may supply
+// this snapshot. Eventual-consistency queries alone do not prove absence.
+// No runtime caller currently establishes that contract.
+function reconcile(s,snapshot,now){
+  if(snapshot?.complete!==true||!Array.isArray(snapshot.accounts)||snapshot.accounts.length>MAX_SCHEDULE_ACCOUNTS)
+    throw Error('PRIVACY_SCHEDULE_INVENTORY_REQUIRED');
+  const old=new Map(s.entries.map(e=>[e.accountId,e])),seen=new Set(),entries=[];
+  for(const e of snapshot.accounts){
+    if(!isAccountId(e?.accountId)||seen.has(e.accountId)||stamp(e.updatedAt)>now)
+      throw Error('PRIVACY_SCHEDULE_INVALID_INVENTORY');
+    seen.add(e.accountId);
+    entries.push({accountId:e.accountId,updatedAt:e.updatedAt,dueAt:old.get(e.accountId)?.dueAt??now});
+  }
+  // Drop absent accounts only under the complete-inventory contract.
+  return {...s,clock:now,entries:entries.sort((a,b)=>a.accountId.localeCompare(b.accountId))};
+}
+async function claim(io,old,payload){
+  if(!await save(io,old,payload))return null;
+  const observed=await io.read();
+  if(!observed||!sameRecordValue(observed.payload,payload))throw Error('PRIVACY_SCHEDULE_CLAIM_LOST');
+  return observed;
+}
+// Candidate per-installation scheduler; transport and complete-inventory
+// authority are injected and intentionally not wired to real data.
+// A held external outcome needs authorized reconciliation, not a blind retry.
+export async function advanceSchedule(io,{inventory,report,remediate,clock=Date.now}){
+  const old=await io.read();
+  if(!old)throw Error('PRIVACY_SCHEDULE_MISSING');
+  const s=validate(old.payload),now=nowFor(clock,s.clock);
+  if(s.phase==='sending'||s.phase==='remediating')return {status:'held'};
+  if(s.phase==='pending'){
+    const p={...s,phase:'remediating',clock:now};
+    const owner=await claim(io,old,p);
+    if(!owner)return {status:'conflict'};
+    const action=p.actions[0];
+    let ok;
+    // True must mean installation-wide verified absence, including other
+    // stores and any pending personal-data copies, not merely one CES write.
+    try{ok=await remediate(structuredClone(action));}catch{return {status:'held'};}
+    if(ok!==true)return {status:'held'};
+    const actions=p.actions.slice(1);
+    const next={...p,clock:nowFor(clock,now),phase:'pending',actions,
+      entries:p.entries.filter(e=>e.accountId!==action.accountId),
+      batch:p.batch.filter(e=>e.accountId!==action.accountId)};
+    if(!await save(io,owner,actions.length?next:idle(next)))return {status:'held'};
+    return {status:actions.length?'pending':'idle',remediated:1};
+  }
+  if(now<s.notBefore)return {status:'waiting'};
+  const refreshed=reconcile(s,await inventory(),now);
+  const due=refreshed.entries.filter(e=>e.dueAt<=now).sort((a,b)=>a.dueAt-b.dueAt||a.accountId.localeCompare(b.accountId)).slice(0,MAX_BATCH);
+  if(!due.length){
+    if(!await save(io,old,refreshed))return {status:'conflict'};
+    return {status:'waiting',accounts:refreshed.entries.length};
+  }
+  const batch=due.map(({accountId,updatedAt})=>({accountId,updatedAt}));
+  const p={...refreshed,phase:'sending',batch};
+  const owner=await claim(io,old,p);
+  if(!owner)return {status:'conflict'};
+  let response;
+  try{response=await report(structuredClone(batch));}catch{return {status:'held'};}
+  const finished=nowFor(clock,now);
+  if(response?.kind==='retry'){
+    const ms=response.retryAfterMs;
+    if(!Number.isSafeInteger(ms)||ms<1000||!time(finished+ms))return {status:'held'};
+    if(!await save(io,owner,idle({...p,clock:finished,notBefore:finished+ms})))return {status:'held'};
+    return {status:'waiting'};
+  }
+  const cycle=response?.cycleMs;
+  if(response?.kind!=='success'||!Number.isSafeInteger(cycle)||cycle<=0||!time(finished+cycle))
+    return {status:'held'};
+  let actions;
+  try{actions=await reportInventory(batch,async()=>response.actions);}catch{return {status:'held'};}
+  const reported=new Set(batch.map(e=>e.accountId));
+  // Anchor deadline to completion, never to an earlier pre-network time.
+  const next={...p,clock:finished,notBefore:finished,phase:'pending',actions,
+    entries:p.entries.map(e=>reported.has(e.accountId)?{...e,dueAt:finished+cycle}:e)};
+  if(!await save(io,owner,actions.length?next:idle(next)))return {status:'held'};
+  return {status:actions.length?'pending':'idle',reported:batch.length,actions:actions.length};
+}

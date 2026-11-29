@@ -1,0 +1,13 @@
+# J19D.4C.6C — Recurring report scheduler candidate
+
+Parent e2e641d accepted locally Nov 29: 337/337 tests, build 9.48 s, npm audit zero reported vulnerabilities, authenticated Forge lint no issues, clean worktree. Development 4.3.0 remains disabled; no change to production RC1.
+
+## Contract and scope
+- Fixed isolated CES journal key privacy-schedule:v1:ledger, conditional revision+token writes; existing synthetic fixture key remains unchanged. One bounded per-installation ledger, maximum 500 accounts and 220 KiB; no silent truncation. Larger installations require sharding or a different validated storage design.
+- Reconcile a caller-certified complete inventory, maintain per-account due dates, send at most 90 accounts per invocation, oldest due first. No early repeat within that installation while the ledger exists. New accounts due immediately; metadata for absent accounts removed only under complete-inventory contract. Eventual-consistency queries alone do not prove absence; inventory authority and cross-installation coordination remain open.
+- Persist claim before external call; response cycle and rate-limit delay anchored to response time. Missing cycle, invalid response, unknown outcome or interrupted remediation hold the ledger. No blind retry. Only a verified known rejection may be retried. Pending actions retained across invocations; remediation callback must verify installation-wide absence before removing account metadata. A single-record CES success is insufficient.
+- No real transport, resolver, scheduled handler or maintenance authority wired. The documented Forge helper returns an array, not Cycle-Period/Retry-After headers. Do not invent a private authenticated transport or assume the default seven days is always correct. Official references: https://developer.atlassian.com/platform/forge/user-privacy-guidelines/ and https://developer.atlassian.com/platform/forge/runtime-reference/privacy-api/ .
+- No real account reports, deletions, or production deployment authorized by this candidate. Fourteen mock tests cover deadlines, batching, response overrides, inventory, CAS contention, retry and hold, and remediation.
+
+## Release gates
+Resolve supported transport with Atlassian, including cross-installation account semantics; establish complete durable inventory (including concurrent writes), effective maintenance and legacy retirement, prevention of reintroduction, authorized reconciliation of held claims, text/browser data rights, and bounded integrated acceptance on isolated synthetic data. Final privacy notice, terms and private support required before external distribution. Status NO-GO.
