@@ -122,7 +122,9 @@ test('Managed Cloud fixture: occupied synthetic key is retained, no reseed',asyn
  assert.deepEqual(await runManagedFixture(m.deps,fixtureContext,fixtureEnv),{status:'held'});
 });
 
-const operationalOpts=report=>({authorize:async()=>true,verifyOtherCopies:async()=>true,report,clock:()=>Date.parse('2030-01-01T00:00:00.000Z')});
+const OPERATIONAL_TEST_TIME=Date.parse('2030-01-01T00:00:00.000Z');
+const operationalClock=()=>OPERATIONAL_TEST_TIME;
+const operationalOpts=report=>({authorize:async()=>true,verifyOtherCopies:async()=>true,report,clock:operationalClock});
 const cycleMs=7*24*60*60*1000;
 test('Operational: missing or rejected authority makes no writes or reports',async()=>{
  const m=await setup();const old=await m.control.read();let calls=0;
@@ -198,7 +200,7 @@ async function interruptedRecovery({unknownCycle=false,second=false}={}){
  assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'remediating');
  return m;
 }
-const recoveryOpts={authorize:async()=>true,verifyOtherCopies:async()=>true};
+const recoveryOpts={authorize:async()=>true,verifyOtherCopies:async()=>true,clock:operationalClock};
 async function finishInterrupted(m){
  const owner=await m.control.read();
  const adapter=createCesRemediationAdapter(m.deps,owner);
@@ -215,14 +217,21 @@ test('Verified recovery: acknowledges only already erased action without changin
 test('Verified recovery: missing authority, denied quiescence or remaining actor cannot acknowledge',async()=>{
  const m=await interruptedRecovery();const before=structuredClone(m.stores[JOB].get(SCHEDULE_JOB_KEY));
  assert.equal((await recoverVerifiedRemediation(m.deps)).status,'blocked');
- assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,authorize:async()=>false})).status,'held');
- assert.equal((await recoverVerifiedRemediation(m.deps,recoveryOpts)).status,'held');
+ const deniedStages=[];
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,authorize:async stage=>{deniedStages.push(stage);return false;}})).status,'held');
+ assert.deepEqual(deniedStages,['recovery-quiescence-and-authority']);
+ const presentStages=[];let otherCopyChecks=0;
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,authorize:async stage=>{presentStages.push(stage);return true;},verifyOtherCopies:async()=>{otherCopyChecks++;return true;}})).status,'held');
+ assert.deepEqual(presentStages,['recovery-quiescence-and-authority','recovery-inventory-complete']);
+ assert.equal(otherCopyChecks,0);
  assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
 });
 test('Verified recovery: other-copy proof failure keeps durable action after structured erase',async()=>{
  const m=await interruptedRecovery();await finishInterrupted(m);
  const before=structuredClone(m.stores[JOB].get(SCHEDULE_JOB_KEY));
- assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,verifyOtherCopies:async()=>false})).status,'held');
+ let checked=0;
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,verifyOtherCopies:async action=>{checked++;assert.deepEqual(action,{accountId:'synthetic:a',status:'closed'});return false;}})).status,'held');
+ assert.equal(checked,1);
  assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
 });
 test('Verified recovery: known action acknowledgement retains remaining actions and unknown cycle hold',async()=>{
@@ -240,23 +249,44 @@ test('Verified recovery: final unknown-cycle action leaves cycle-held not idle',
 test('Verified recovery: changed maintenance owner at actual journal transaction blocks acknowledgement',async()=>{
  const m=await interruptedRecovery();await finishInterrupted(m);
  const before=structuredClone(m.stores[JOB].get(SCHEDULE_JOB_KEY));
+ let intercepted=false;
  const opts={...recoveryOpts,authorize:async stage=>{
-  if(stage==='recovery-acknowledge')m.intercept(async()=>{m.stores[JOB].get(CONTROL_KEY).token='other-owner';});
+  if(stage==='recovery-acknowledge')m.intercept(async()=>{intercepted=true;m.stores[JOB].get(CONTROL_KEY).token='other-owner';});
   return true;
  }};
  assert.equal((await recoverVerifiedRemediation(m.deps,opts)).status,'held');
+ assert.equal(intercepted,true);
+ assert.equal((await m.control.read()).token,'other-owner');
  assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
 });
 test('Verified recovery: concurrent confirmations admit only one acknowledgement',async()=>{
  const m=await interruptedRecovery();await finishInterrupted(m);
  const results=await Promise.all([recoverVerifiedRemediation(m.deps,recoveryOpts),recoverVerifiedRemediation(m.deps,recoveryOpts)]);
  assert.equal(results.filter(r=>r.status==='acknowledged').length,1);
+ assert.equal(results.filter(r=>r.status==='held').length,1);
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'idle');
 });
 test('Verified recovery: uncertain HTTP sending state never acknowledged',async()=>{
  const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');
  assert.equal((await runOperationalCycle(m.deps,operationalOpts(async()=>{throw Error('network');}))).status,'held');
  const before=structuredClone(m.stores[JOB].get(SCHEDULE_JOB_KEY));
  assert.equal(before.payload.phase,'sending');
- assert.equal((await recoverVerifiedRemediation(m.deps,recoveryOpts)).status,'held');
+ let checks=0;
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,authorize:async()=>{checks++;return true;}})).status,'held');
+ assert.equal(checks,0);
  assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
+});
+
+test('Verified recovery: backward clock before or after absence verification cannot acknowledge',async()=>{
+ const m=await interruptedRecovery();await finishInterrupted(m);
+ const before=structuredClone(m.stores[JOB].get(SCHEDULE_JOB_KEY)),reviews=structuredClone([...m.stores[REVIEW]]);
+ let checks=0;
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,clock:()=>OPERATIONAL_TEST_TIME-1,verifyOtherCopies:async()=>{checks++;return true;}})).status,'held');
+ assert.equal(checks,0);assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
+ let now=OPERATIONAL_TEST_TIME;
+ assert.equal((await recoverVerifiedRemediation(m.deps,{...recoveryOpts,clock:()=>now,verifyOtherCopies:async()=>{checks++;now=OPERATIONAL_TEST_TIME-1;return true;}})).status,'held');
+ assert.equal(checks,1);assert.deepEqual(m.stores[JOB].get(SCHEDULE_JOB_KEY),before);
+ assert.deepEqual([...m.stores[REVIEW]],reviews);
+ assert.deepEqual(await recoverVerifiedRemediation(m.deps,recoveryOpts),{status:'acknowledged',phase:'idle'});
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
 });
