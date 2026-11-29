@@ -38,7 +38,7 @@ export function createReviewStore(io) {
     const derived = requireReviewForUse(value.review, issue);
     if (Buffer.byteLength(JSON.stringify(value),'utf8') > MAX_REVIEW_BYTES) throw Error('REVIEW_STORAGE_BUDGET_EXCEEDED');
     try {
-      if (old.record) await io.replaceIfRevision(key(issue), old.record.revision, value);
+      if (old.record) await io.replaceIfRevision(key(issue), old.record.revision, value, old.record.token);
       else await io.createIfAbsent(key(issue), value);
     } catch (error) {
       // Do not guess SDK error codes or automatically retry a write.

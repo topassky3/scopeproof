@@ -9,7 +9,7 @@ import { createReviewStore } from './review-store.js';
 const Resolver = ResolverModule.default ?? ResolverModule;
 const resolver = new Resolver();
 const validKey = (key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(key);
-const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions}));
+const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:process.env.SCOPEPROOF_PRIVACY_WRITE_MODE==='managed'}));
 
 async function jiraIssue(issueKey) {
   const key = String(issueKey ?? '').trim().toUpperCase();

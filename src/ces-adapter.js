@@ -1,16 +1,19 @@
+import { createManagedWrites } from './privacy/managed-writes.js';
 // Forge CES adapter; dependencies supplied by the resolver.
 export const ENTITY='scopeproof-review';
 export const INDEX='by-project-issue';
-export function createCesAdapter({kvs,Filter,FilterConditions}, equalityMethod = 'equalTo'){
+export function createCesAdapter({kvs,Filter,FilterConditions,managed=false}, equalityMethod = 'equalTo'){
  if(!['equalTo','equalsTo'].includes(equalityMethod)||typeof FilterConditions?.[equalityMethod]!=='function') throw Error('SDK_EQUALITY_METHOD_UNVERIFIED');
  const eq=v=>FilterConditions[equalityMethod](v);
  const entity=()=>kvs.entity(ENTITY);
+ const guarded=managed?createManagedWrites({kvs,Filter,FilterConditions}):null;
  return {
   get:key=>entity().get(key),
   legacyGet:key=>kvs.get(key),
   legacyIndex:projectId=>kvs.get(`project:${projectId}:issues`),
   createIfAbsent:(key,value)=>entity().set(key,value,{keyPolicy:'FAIL_IF_EXISTS'}),
   replaceIfRevision:(key,revision,value)=>kvs.transact().set(key,value,{entityName:ENTITY,conditions:new Filter().and('revision',eq(revision))}).execute(),
+  ...(guarded?{createIfAbsent:guarded.createIfAbsent,replaceIfRevision:guarded.replaceIfRevision}:{}),
   async listPage(projectId,cursor){
    let q=entity().query().index(INDEX,{partition:[String(projectId)]}).limit(40);
    if(cursor)q=q.cursor(cursor);
