@@ -47,3 +47,6 @@ export function createE2eSchedule(deps){return createJournal(deps,E2E_SCHEDULE_K
 
 export const MANAGED_FIXTURE_JOB='privacy-managed-fixture:v1:receipt';
 export function createManagedFixtureJournal(deps){return createJournal(deps,MANAGED_FIXTURE_JOB);}
+
+export const TRANSPORT_FIXTURE_JOB='privacy-transport:v1:receipt';
+export function createTransportFixtureJournal(deps){return createJournal(deps,TRANSPORT_FIXTURE_JOB);}
