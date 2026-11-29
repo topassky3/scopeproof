@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runManagedFixture,MANAGED_FIXTURE_PREFIX} from '../src/privacy/managed-fixture.js';
 import {MANAGED_FIXTURE_JOB} from '../src/privacy/forge-journal.js';
+import {runOperationalCycle} from '../src/privacy/operational-cycle.js';
+import {SCHEDULE_JOB_KEY} from '../src/privacy/forge-journal.js';
 import {createManagedWrites,CONTROL_KEY} from '../src/privacy/managed-writes.js';
 import {createCesAdapter} from '../src/ces-adapter.js';
 import {createReviewStore} from '../src/review-store.js';
@@ -115,4 +117,53 @@ test('Managed Cloud fixture: occupied synthetic key is retained, no reseed',asyn
  await assert.rejects(runManagedFixture(m.deps,fixtureContext,fixtureEnv),/OCCUPIED/);
  assert.deepEqual(m.stores[REVIEW].get(k),{sentinel:true});
  assert.deepEqual(await runManagedFixture(m.deps,fixtureContext,fixtureEnv),{status:'held'});
+});
+
+const operationalOpts=report=>({authorize:async()=>true,verifyOtherCopies:async()=>true,report,clock:()=>Date.parse('2030-01-01T00:00:00.000Z')});
+const cycleMs=7*24*60*60*1000;
+test('Operational: missing or rejected authority makes no writes or reports',async()=>{
+ const m=await setup();const old=await m.control.read();let calls=0;
+ const opts=operationalOpts(async()=>{calls++;});
+ assert.equal((await runOperationalCycle(m.deps)).status,'blocked');
+ assert.equal((await runOperationalCycle(m.deps,{...opts,authorize:async()=>false})).status,'blocked');
+ assert.deepEqual(await m.control.read(),old);assert.equal(calls,0);assert.equal(m.stores[JOB].has(SCHEDULE_JOB_KEY),false);
+});
+test('Operational: managed registry, one report, fenced erasure and verified reopen',async()=>{
+ const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');await m.store.command(issue(2),cmd(0),'synthetic:b');
+ let calls=0;
+ const opts=operationalOpts(async batch=>{calls++;assert.deepEqual(batch.map(a=>a.accountId),['synthetic:a','synthetic:b']);assert.equal((await m.control.read()).payload.phase,'maintenance');return {kind:'success',cycleMs,actions:[{accountId:'synthetic:a',status:'closed'}]};});
+ assert.deepEqual(await runOperationalCycle(m.deps,opts),{status:'complete',accounts:2,reported:2,remediated:1});
+ assert.equal((await m.control.read()).payload.phase,'open');
+ assert.ok(!JSON.stringify(m.stores[REVIEW].get('review:1')).includes('synthetic:a'));
+ assert.ok(JSON.stringify(m.stores[REVIEW].get('review:2')).includes('synthetic:b'));
+ assert.ok(!JSON.stringify(m.stores[JOB].get(SCHEDULE_JOB_KEY)).includes('synthetic:a'));
+ assert.deepEqual(await runOperationalCycle(m.deps,opts),{status:'complete',accounts:1,reported:0,remediated:0});assert.equal(calls,1);
+});
+test('Operational: missing transport cycle metadata holds maintenance and never retries',async()=>{
+ const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');let calls=0;
+ const opts=operationalOpts(async()=>{calls++;return {kind:'success',actions:[]};});
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');assert.equal(calls,1);
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'sending');
+});
+test('Operational: other-copy proof failure retains action and forbids reopening',async()=>{
+ const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');
+ const opts=operationalOpts(async()=>({kind:'success',cycleMs,actions:[{accountId:'synthetic:a',status:'updated'}]}));
+ assert.equal((await runOperationalCycle(m.deps,{...opts,verifyOtherCopies:async()=>false})).status,'held');
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+ assert.ok(JSON.stringify(m.stores[REVIEW].get('review:1')).includes('synthetic:a'));
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'remediating');
+});
+test('Operational: lost maintenance epoch at actual remediation transaction blocks stale write',async()=>{
+ const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');let intercepted=false;
+ const opts=operationalOpts(async()=>({kind:'success',cycleMs,actions:[{accountId:'synthetic:a',status:'closed'}]}));
+ const result=await runOperationalCycle(m.deps,{...opts,authorize:async stage=>{
+  if(stage==='remediate-record'&&!intercepted){intercepted=true;m.intercept(async()=>{
+   const r=m.stores[JOB].get(CONTROL_KEY);r.token='different-maintenance-owner';
+  });}return true;
+ }});
+ assert.equal(result.status,'held');assert.equal(intercepted,true);
+ assert.ok(JSON.stringify(m.stores[REVIEW].get('review:1')).includes('synthetic:a'));
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'remediating');
 });

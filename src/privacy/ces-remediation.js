@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ENTITY } from '../ces-adapter.js';
+import { CONTROL_KEY } from './managed-writes.js';
 import { MAX_REVIEW_BYTES } from '../review-store.js';
 import { sameRecordValue } from '../shared/record-equality.js';
 import { readReviewForUse } from '../review-read.js';
@@ -29,7 +30,8 @@ function containsIdentifier(value,id) {
   if(!value||typeof value!=='object')return false;
   return Object.entries(value).some(([k,v])=>containsIdentifier(k,id)||containsIdentifier(v,id));
 }
-export function createCesRemediationAdapter({kvs,Filter,FilterConditions}) {
+export function createCesRemediationAdapter({kvs,Filter,FilterConditions},owner=null) {
+  if(owner!==null&&(owner?.payload?.phase!=='maintenance'||typeof owner.revision!=='string'||typeof owner.token!=='string'||!Array.isArray(owner.payload.keys)))throw Error('PRIVACY_REMEDIATION_OWNER');
   const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo;
   if(typeof eq!=='function')throw Error('PRIVACY_CAS_UNAVAILABLE');
   const entity=()=>kvs.entity(ENTITY);
@@ -38,8 +40,11 @@ export function createCesRemediationAdapter({kvs,Filter,FilterConditions}) {
     readLegacy:key=>kvs.get(key),
     async replaceCes(key,old,next) {
       const conditions=new Filter().and('revision',eq.call(FilterConditions,old.revision)).and('token',eq.call(FilterConditions,old.token));
+      if(owner&&!owner.payload.keys.includes(key))throw Error('PRIVACY_REMEDIATION_UNREGISTERED');
       try {
-        await kvs.transact().set(key,next,{entityName:ENTITY,conditions}).execute();
+        let tx=kvs.transact();
+        if(owner)tx=tx.check(CONTROL_KEY,{entityName:'scopeproof-privacy-job',conditions:new Filter().and('revision',eq.call(FilterConditions,owner.revision)).and('token',eq.call(FilterConditions,owner.token))});
+        await tx.set(key,next,{entityName:ENTITY,conditions}).execute();
       } catch {
         // A lost response is not a success unless the exact unique receipt
         // can be read directly. Never retry a write from a stale snapshot.
