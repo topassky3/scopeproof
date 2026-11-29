@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {runManagedFixture,MANAGED_FIXTURE_PREFIX} from '../src/privacy/managed-fixture.js';
 import {MANAGED_FIXTURE_JOB} from '../src/privacy/forge-journal.js';
 import {runOperationalCycle} from '../src/privacy/operational-cycle.js';
+import {createPublicReportTransport} from '../src/privacy/public-report-transport.js';
 import {SCHEDULE_JOB_KEY} from '../src/privacy/forge-journal.js';
 import {createManagedWrites,CONTROL_KEY} from '../src/privacy/managed-writes.js';
 import {createCesAdapter} from '../src/ces-adapter.js';
@@ -145,7 +146,8 @@ test('Operational: missing transport cycle metadata holds maintenance and never 
  assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');
  assert.equal((await m.control.read()).payload.phase,'maintenance');
  assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');assert.equal(calls,1);
- assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'sending');
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'cycle-held');
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.reportHold,'cycle-unverified');
 });
 test('Operational: other-copy proof failure retains action and forbids reopening',async()=>{
  const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');
@@ -166,4 +168,22 @@ test('Operational: lost maintenance epoch at actual remediation transaction bloc
  assert.equal(result.status,'held');assert.equal(intercepted,true);
  assert.ok(JSON.stringify(m.stores[REVIEW].get('review:1')).includes('synthetic:a'));
  assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'remediating');
+});
+
+test('Operational: real candidate transport with unknown cycle persists action, erases synthetic actor and holds maintenance',async()=>{
+ const m=await setup();await m.store.command(issue(1),cmd(0),'synthetic:a');await m.store.command(issue(2),cmd(0),'synthetic:b');
+ let calls=0;
+ const report=createPublicReportTransport({request:async batch=>{
+  calls++;assert.deepEqual(batch.map(a=>a.accountId),['synthetic:a','synthetic:b']);
+  return {status:200,headers:{get:()=>null},json:async()=>({accounts:[{accountId:'synthetic:a',status:'closed'}]})};
+ }});
+ const opts=operationalOpts(report);
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');
+ const state=m.stores[JOB].get(SCHEDULE_JOB_KEY).payload;
+ assert.equal(state.phase,'cycle-held');assert.equal(state.reportHold,'cycle-unverified');assert.deepEqual(state.actions,[]);
+ assert.ok(!JSON.stringify(state).includes('synthetic:a'));
+ assert.ok(!JSON.stringify(m.stores[REVIEW].get('review:1')).includes('synthetic:a'));
+ assert.ok(JSON.stringify(m.stores[REVIEW].get('review:2')).includes('synthetic:b'));
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');assert.equal(calls,1);
 });

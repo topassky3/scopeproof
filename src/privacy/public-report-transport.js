@@ -41,8 +41,8 @@ function retryMs(response){
 }
 // Pure dependency-injected adapter. No automatic retry, logging, storage,
 // scheduler wiring or activation. Caller must own durable claim and authority.
-// A successful response with cycleMs:null retains validated actions for I04B;
-// the existing scheduler cannot yet durably preserve these on a hold.
+// A successful response with cycleMs:null retains validated actions; the
+// scheduler persists them together with a durable reporting hold.
 export function createPublicReportTransport({request,trustAbsentCycle=false}={}){
  if(typeof request!=='function')throw Error('PRIVACY_TRANSPORT_REQUIRED');
  return async rows=>{
