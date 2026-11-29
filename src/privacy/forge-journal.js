@@ -39,3 +39,8 @@ export const SCHEDULE_JOB_KEY='privacy-schedule:v1:ledger';
 export function createFixtureJournal(deps){return createJournal(deps,FIXTURE_JOB_KEY);}
 // Separate fixed key; not instantiated by a live handler.
 export function createScheduleJournal(deps){return createJournal(deps,SCHEDULE_JOB_KEY);}
+
+export const E2E_JOB_KEY='privacy-e2e:v1:receipt';
+export const E2E_SCHEDULE_KEY='privacy-e2e:v1:schedule';
+export function createE2eJournal(deps){return createJournal(deps,E2E_JOB_KEY);}
+export function createE2eSchedule(deps){return createJournal(deps,E2E_SCHEDULE_KEY);}
