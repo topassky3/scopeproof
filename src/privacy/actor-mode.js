@@ -10,6 +10,7 @@ export function resolvePrivacyWriteMode(env = {}) {
 }
 export function auditAllowedForWriteMode(mode, auditMode) {
   const checked = resolvePrivacyWriteMode({SCOPEPROOF_PRIVACY_WRITE_MODE:mode});
+  if (auditMode === 'legacy-inspection') return checked === 'frozen';
   return checked !== 'frozen' || ['inventory','inventory-candidate'].includes(auditMode);
 }
 export function resolveActorMode(env = {}, {allowOfflineCandidate = false} = {}) {

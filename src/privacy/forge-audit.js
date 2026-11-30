@@ -3,6 +3,7 @@ import { kvs,WhereConditions,Filter,FilterConditions } from '@forge/kvs';
 import { createPrivacyInventoryAdapter } from './forge-storage.js';
 import { inventoryStorage } from './cycle.js';
 import { inspectOperationalInventory } from './operational-inventory.js';
+import { inspectLegacyCandidates } from './legacy-inspection.js';
 import { resolvePrivacyWriteMode, auditAllowedForWriteMode } from './actor-mode.js';
 import { fixtureAllowed,runFixture } from './fixture.js';
 import { runE2eFixture } from './e2e-fixture.js';
@@ -15,7 +16,7 @@ import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
-  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate')return {statusCode:204};
+  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate'&&mode!=='legacy-inspection')return {statusCode:204};
   try {
     if(!auditAllowedForWriteMode(resolvePrivacyWriteMode(process.env),mode))return {statusCode:204};
     const context=getAppContext();
@@ -23,7 +24,11 @@ export async function handler() {
       console.info('PRIVACY_QA_SKIPPED');
       return {statusCode:204};
     }
-    if(mode==='inventory-candidate'){
+    if(mode==='legacy-inspection'){
+      const result=await inspectLegacyCandidates(createPrivacyInventoryAdapter({kvs,WhereConditions}));
+      console.info('PRIVACY_LEGACY_INSPECTION_HELD',result);
+      if(!result.scanFinished||!result.observationsComplete)return {statusCode:500};
+    }else if(mode==='inventory-candidate'){
       const result=await inspectOperationalInventory(createPrivacyInventoryAdapter({kvs,WhereConditions}));
       console.info('PRIVACY_CANDIDATE_INVENTORY_HELD',result);
       if(!result.scanFinished||!result.observationsComplete)return {statusCode:500};
