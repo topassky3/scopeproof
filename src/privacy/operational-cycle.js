@@ -12,19 +12,20 @@ export const MAX_OPERATIONAL_REVIEWS=20;
 export const MAX_OPERATIONAL_ACTIONS=5;
 export async function runOperationalCycle(deps,{authorize,report,verifyOtherCopies,clock=Date.now}={}){
  if(typeof authorize!=='function'||typeof report!=='function'||typeof verifyOtherCopies!=='function')return {status:'blocked',reason:'authority-or-transport-missing'};
- if(await authorize('preflight')!==true)return {status:'blocked',reason:'authority-unverified'};
- const control=createManagedWrites(deps),schedule=createScheduleJournal(deps);
  let owner;
  try{
+  if(await authorize('preflight')!==true)return {status:'blocked',reason:'authority-unverified'};
+  const control=createManagedWrites(deps),preflightSchedule=createScheduleJournal(deps);
   const current=await control.read();
   if(current.payload.phase!=='open')return {status:'held',reason:'maintenance-active'};
   if(current.payload.keys.length>MAX_OPERATIONAL_REVIEWS)return {status:'blocked',reason:'review-budget'};
   // No automatic resumption or unlock after a previously interrupted cycle.
-  const prior=await schedule.read();
+  const prior=await preflightSchedule.read();
   if(prior&&prior.payload.phase!=='idle')return {status:'held',reason:'schedule-not-idle'};
   owner=await control.beginMaintenance();
   if(owner.payload.keys.length>MAX_OPERATIONAL_REVIEWS)return {status:'held',reason:'review-budget'};
-  const permitted=async stage=>await control.assertOwner(owner)&&await authorize(stage)===true;
+  const schedule=createScheduleJournal(deps,owner);
+  const permitted=async stage=>await control.assertOwner(owner)&&await authorize(stage)===true&&await control.assertOwner(owner);
   const inventory=async()=>{
    if(!await permitted('inventory'))throw Error('PRIVACY_OPERATIONAL_AUTHORITY');
    const observed=await control.inventory(owner);

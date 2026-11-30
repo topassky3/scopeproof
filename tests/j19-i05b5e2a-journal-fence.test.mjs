@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createScheduleJournal,SCHEDULE_JOB_KEY,JOB_ENTITY} from '../src/privacy/forge-journal.js';
+import {CONTROL_KEY} from '../src/privacy/managed-writes.js';
+class Filter { constructor(){this.parts=[]} and(k,v){this.parts.push([k,v]);return this} }
+const FilterConditions={equalTo:v=>({eq:v}),notExists:()=>({absent:true})};
+const payload={schema:1,phase:'idle',clock:1,notBefore:1,entries:[],batch:[],actions:[]};
+function fixture(){
+ const owner={revision:'1',token:'epoch-one',payload:{schema:1,phase:'maintenance',keys:[]}};
+ const rows=new Map([[CONTROL_KEY,structuredClone(owner)]]);let before=()=>{},after=()=>{},transactions=0,direct=0;
+ const matches=(row,filter)=>filter.parts.every(([k,v])=>v.absent?row?.[k]===undefined:row?.[k]===v.eq);
+ const kvs={entity(name){assert.equal(name,JOB_ENTITY);return {async get(k){return structuredClone(rows.get(k))},async set(k,v){direct++;if(rows.has(k))throw Error('exists');rows.set(k,structuredClone(v))}}},transact(){const ops=[];return {check(k,o){ops.push({k,o});return this},set(k,v,o){ops.push({k,v,o});return this},async execute(){transactions++;before();for(const {k,o} of ops){assert.equal(o.entityName,JOB_ENTITY);if(!matches(rows.get(k),o.conditions))throw Error('condition')};for(const {k,v} of ops)if(v!==undefined)rows.set(k,structuredClone(v));after()}}}};
+ return {owner,rows,deps:{kvs,Filter,FilterConditions},journal:()=>createScheduleJournal({kvs,Filter,FilterConditions},owner),lose(){rows.set(CONTROL_KEY,{...structuredClone(owner),revision:'2',token:'epoch-two'})},before(fn){before=fn},after(fn){after=fn},get transactions(){return transactions},get direct(){return direct}};
+}
+test('E2A fenced creation and CAS use transactions, not direct writes',async()=>{const f=fixture(),j=f.journal();assert.equal(await j.create(payload),true);assert.equal(await j.compareAndSet(await j.read(),{...payload,clock:2}),true);assert.equal((await j.read()).revision,'1');assert.equal(f.transactions,2);assert.equal(f.direct,0)});
+test('E2A stale owner before create is refused',async()=>{const f=fixture(),j=f.journal();f.lose();assert.equal(await j.create(payload),false);assert.equal(f.transactions,0);assert.equal(f.rows.has(SCHEDULE_JOB_KEY),false)});
+test('E2A owner loss inside create transaction blocks creation',async()=>{const f=fixture(),j=f.journal();f.before(()=>f.lose());assert.equal(await j.create(payload),false);assert.equal(f.rows.has(SCHEDULE_JOB_KEY),false)});
+test('E2A existing and malformed rows cannot be overwritten',async()=>{const f=fixture(),j=f.journal();assert.equal(await j.create(payload),true);const old=await j.read();assert.equal(await j.create(payload),false);assert.deepEqual(await j.read(),old);f.rows.set(SCHEDULE_JOB_KEY,{payload:'malformed'});assert.equal(await j.create(payload),false);assert.deepEqual(f.rows.get(SCHEDULE_JOB_KEY),{payload:'malformed'})});
+test('E2A simultaneous creation admits one winner',async()=>{const f=fixture(),r=await Promise.all([f.journal().create(payload),f.journal().create(payload)]);assert.equal(r.filter(Boolean).length,1);assert.equal(f.direct,0)});
+test('E2A owner loss inside CAS transaction preserves previous journal',async()=>{const f=fixture(),j=f.journal();assert.equal(await j.create(payload),true);const old=await j.read();f.before(()=>f.lose());assert.equal(await j.compareAndSet(old,{...payload,clock:2}),false);assert.deepEqual(await j.read(),old)});
+test('E2A exact response loss accepted only while epoch still matches',async()=>{const f=fixture(),j=f.journal();f.after(()=>{throw Error('lost response')});assert.equal(await j.create(payload),true);const old=await j.read();f.after(()=>{f.lose();throw Error('lost response')});assert.equal(await j.compareAndSet(old,{...payload,clock:2}),false);assert.equal((await j.read()).revision,'1')});
+test('E2A mutable caller owner cannot retarget existing fence',async()=>{const f=fixture(),j=f.journal();f.lose();Object.assign(f.owner,f.rows.get(CONTROL_KEY));assert.equal(await j.create(payload),false);assert.equal(f.rows.has(SCHEDULE_JOB_KEY),false)});
+test('E2A unfenced fixture compatibility',async()=>{const f=fixture(),j=createScheduleJournal(f.deps);assert.equal(await j.create(payload),true);assert.equal(await j.compareAndSet(await j.read(),{...payload,clock:2}),true);assert.equal(f.direct,1)});
+test('E2A operational wiring uses unfenced read only, then fenced schedule and repeated authority check',()=>{const s=readFileSync(new URL('../src/privacy/operational-cycle.js',import.meta.url),'utf8');assert.match(s,/const prior=await preflightSchedule\.read\(\)/);assert.equal((s.match(/preflightSchedule\./g)||[]).length,1);assert.ok(s.indexOf('owner=await control.beginMaintenance()')<s.indexOf('const schedule=createScheduleJournal(deps,owner)'));assert.match(s,/await control\.assertOwner\(owner\)&&await authorize\(stage\)===true&&await control\.assertOwner\(owner\)/);assert.match(s,/advanceSchedule\(schedule,options\)/)});
