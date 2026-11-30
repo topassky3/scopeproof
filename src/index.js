@@ -1,10 +1,11 @@
 import ResolverModule from '@forge/resolver';
-import api, { route } from '@forge/api';
+import api, { route, getAppContext } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
 import { createCesAdapter } from './ces-adapter.js';
 import { createReviewStore } from './review-store.js';
 import { resolveActorMode, resolvePrivacyWriteMode } from './privacy/actor-mode.js';
 import { createAuthorizedCommand } from './privacy/authorized-command.js';
+import { assertRuntimeWriteAllowed } from './privacy/runtime-write-gate.js';
 
 // Forge's ESM bundler can expose the CommonJS resolver as a namespace object.
 // Unwrap its default export before constructing it (Node/Forge interop).
@@ -32,6 +33,8 @@ resolver.define('getReview', async ({payload}) => {
 });
 
 resolver.define('command', createAuthorizedCommand({jiraIssue, store,
+  authorizeWrite: issue => assertRuntimeWriteAllowed({context:getAppContext(), env:process.env, issue,
+    readReceipt:key=>kvs.entity('scopeproof-privacy-job').get(key)}),
   async hasEditPermission(issue) {
     const perms = await api.asUser().requestJira(route`/rest/api/3/mypermissions?issueKey=${issue.key}&permissions=EDIT_ISSUES`);
     return perms.ok && Boolean((await perms.json()).permissions?.EDIT_ISSUES?.havePermission);

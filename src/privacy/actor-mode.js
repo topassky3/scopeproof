@@ -10,6 +10,7 @@ export function resolvePrivacyWriteMode(env = {}) {
 }
 export function auditAllowedForWriteMode(mode, auditMode) {
   const checked = resolvePrivacyWriteMode({SCOPEPROOF_PRIVACY_WRITE_MODE:mode});
+  if (checked === 'managed') return false; // No diagnostic or fixture writer alongside managed QA.
   if (['legacy-inspection','residual-inspection'].includes(auditMode)) return checked === 'frozen';
   return checked !== 'frozen' || ['inventory','inventory-candidate'].includes(auditMode);
 }
