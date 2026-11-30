@@ -1,6 +1,8 @@
 import { privacy,getAppContext,asApp,route } from '@forge/api';
 import { kvs,WhereConditions,Filter,FilterConditions } from '@forge/kvs';
 import { createPrivacyInventoryAdapter } from './forge-storage.js';
+import { createManagedWrites } from './managed-writes.js';
+import { runStagingBootstrap } from './staging-bootstrap.js';
 import { inventoryStorage } from './cycle.js';
 import { inspectOperationalInventory } from './operational-inventory.js';
 import { inspectLegacyCandidates } from './legacy-inspection.js';
@@ -16,6 +18,14 @@ import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  // One separately authorized registry initialization in frozen staging.
+  if(process.env.SCOPEPROOF_BOOTSTRAP_MODE==='initialize'){
+    try{
+      const result=await runStagingBootstrap({kvs,makeManaged:()=>createManagedWrites({kvs,Filter,FilterConditions})},getAppContext(),process.env);
+      console.info('PRIVACY_STAGING_BOOTSTRAP',result);
+      return {statusCode:result.status==='initialized'||result.reason==='control-already-present'?204:500};
+    }catch{console.error('PRIVACY_STAGING_BOOTSTRAP_FAILED');return {statusCode:500};}
+  }
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
   if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate'&&mode!=='legacy-inspection'&&mode!=='residual-inspection')return {statusCode:204};
   try {
