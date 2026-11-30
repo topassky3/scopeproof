@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sameRecordValue } from '../shared/record-equality.js';
 import { readReviewForUse } from '../review-read.js';
 import { actorInventory } from './review-data.js';
+import { assertAdmissionBudget } from './operational-budget.js';
 
 // One installation-scoped control record. No account IDs in the registry.
 // A verified cutover is required BEFORE initialization; an eventually
@@ -65,8 +66,10 @@ export function createManagedWrites({kvs,Filter,FilterConditions}){
   // authorized cutover procedure can certify all historical keys and writers.
   async initialize(keys,assertCutover){
    if(!keysOK(keys)||typeof assertCutover!=='function'||await assertCutover()!==true)throw Error('PRIVACY_CUTOVER_REQUIRED');
+   assertAdmissionBudget(keys.length,0);
    for(const key of keys){
-    reviewOK(key,await reviews().get(key));
+    const r=reviewOK(key,await reviews().get(key));
+    assertAdmissionBudget(keys.length,actorInventory(r).size);
     if((await kvs.get(key))!=null)throw Error('PRIVACY_LEGACY_PRESENT');
    }
    if(await assertCutover()!==true)throw Error('PRIVACY_CUTOVER_REQUIRED');
@@ -76,8 +79,9 @@ export function createManagedWrites({kvs,Filter,FilterConditions}){
    return value;
   },
   async createIfAbsent(key,value){
-   reviewOK(key,value);
+   const r=reviewOK(key,value);
    const old=await requireOpen();
+   assertAdmissionBudget(old.payload.keys.length+1,actorInventory(r).size);
    if(old.payload.keys.includes(key)||old.payload.keys.length>=MAX_REGISTERED_REVIEWS)throw Error('PRIVACY_CONTROL_KEY_OR_CAPACITY');
    // No implicit migration in managed mode; legacy retirement is separate.
    if((await kvs.get(key))!=null)throw Error('PRIVACY_LEGACY_PRESENT');
@@ -90,9 +94,10 @@ export function createManagedWrites({kvs,Filter,FilterConditions}){
     .execute();
   },
   async replaceIfRevision(key,revision,value,oldToken){
-   reviewOK(key,value);
+   const r=reviewOK(key,value);
    if(!revOK(revision)||!tokenOK(oldToken)||Number(value.revision)!==Number(revision)+1)throw Error('PRIVACY_CONTROL_REVISION');
    const old=await requireOpen();
+   assertAdmissionBudget(old.payload.keys.length,actorInventory(r).size);
    if(!old.payload.keys.includes(key))throw Error('PRIVACY_CONTROL_UNREGISTERED');
    if((await kvs.get(key))!=null)throw Error('PRIVACY_LEGACY_PRESENT');
    // Check the same durable epoch atomically with the review write. A writer

@@ -82,7 +82,8 @@ async function claim(io,old,payload){
 // Candidate per-installation scheduler; transport and complete-inventory
 // authority are injected and intentionally not wired to real data.
 // A held external outcome needs authorized reconciliation, not a blind retry.
-export async function advanceSchedule(io,{inventory,report,remediate,clock=Date.now}){
+export async function advanceSchedule(io,{inventory,report,remediate,clock=Date.now,maxBatch=MAX_BATCH}){
+  if(!Number.isSafeInteger(maxBatch)||maxBatch<1||maxBatch>MAX_BATCH)throw Error('PRIVACY_SCHEDULE_BATCH_BUDGET');
   const old=await io.read();
   if(!old)throw Error('PRIVACY_SCHEDULE_MISSING');
   const s=validate(old.payload),now=nowFor(clock,s.clock);
@@ -106,7 +107,7 @@ export async function advanceSchedule(io,{inventory,report,remediate,clock=Date.
   }
   if(now<s.notBefore)return {status:'waiting'};
   const refreshed=reconcile(s,await inventory(),now);
-  const due=refreshed.entries.filter(e=>e.dueAt<=now).sort((a,b)=>a.dueAt-b.dueAt||a.accountId.localeCompare(b.accountId)).slice(0,MAX_BATCH);
+  const due=refreshed.entries.filter(e=>e.dueAt<=now).sort((a,b)=>a.dueAt-b.dueAt||a.accountId.localeCompare(b.accountId)).slice(0,maxBatch);
   if(!due.length){
     if(!await save(io,old,refreshed))return {status:'conflict'};
     return {status:'waiting',accounts:refreshed.entries.length};

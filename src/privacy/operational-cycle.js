@@ -1,15 +1,16 @@
 import { createManagedWrites } from './managed-writes.js';
 import { createCesRemediationAdapter,remediateCesRecord } from './ces-remediation.js';
 import { createScheduleJournal } from './forge-journal.js';
-import { advanceSchedule,newSchedule } from './report-scheduler.js';
+import { advanceSchedule,newSchedule,MAX_SCHEDULE_ACCOUNTS } from './report-scheduler.js';
+import { MAX_OPERATIONAL_REVIEWS,MAX_OPERATIONAL_ACTIONS,MAX_OPERATIONAL_ACCOUNTS } from './operational-budget.js';
+export { MAX_OPERATIONAL_REVIEWS,MAX_OPERATIONAL_ACTIONS };
 
 // Deliberately narrow candidate for a bounded evaluation installation.
 // No exported resolver/trigger calls this module. The authority must prove
 // the baseline, exclude all bypass writers, cover other personal-data copies
 // and reintroduction, and certify the transport's cycle/retry semantics.
 // A boolean environment variable is not that authority.
-export const MAX_OPERATIONAL_REVIEWS=20;
-export const MAX_OPERATIONAL_ACTIONS=5;
+
 export async function runOperationalCycle(deps,{authorize,report,verifyOtherCopies,clock=Date.now}={}){
  if(typeof authorize!=='function'||typeof report!=='function'||typeof verifyOtherCopies!=='function')return {status:'blocked',reason:'authority-or-transport-missing'};
  let owner;
@@ -29,6 +30,7 @@ export async function runOperationalCycle(deps,{authorize,report,verifyOtherCopi
   const inventory=async()=>{
    if(!await permitted('inventory'))throw Error('PRIVACY_OPERATIONAL_AUTHORITY');
    const observed=await control.inventory(owner);
+   if(observed.accounts.length>Math.min(MAX_OPERATIONAL_ACCOUNTS,MAX_SCHEDULE_ACCOUNTS))throw Error('PRIVACY_OPERATIONAL_ACCOUNT_BUDGET');
    // An external proof is required; the registry alone is not completeness.
    if(!await permitted('inventory-complete'))throw Error('PRIVACY_OPERATIONAL_AUTHORITY');
    return {complete:true,accounts:observed.accounts};
@@ -55,7 +57,7 @@ export async function runOperationalCycle(deps,{authorize,report,verifyOtherCopi
    const after=await inventory();
    return !after.accounts.some(a=>a.accountId===action.accountId)&&await verifyOtherCopies(action,'after')===true&&await permitted('remediation-verified');
   };
-  const options={clock,inventory,report:guardedReport,remediate};
+  const options={clock,inventory,report:guardedReport,remediate,maxBatch:MAX_OPERATIONAL_ACTIONS};
   let result=await advanceSchedule(schedule,options);
   const reported=result.reported??0;
   let remediated=0;
