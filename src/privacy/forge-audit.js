@@ -2,6 +2,7 @@ import { privacy,getAppContext,asApp,route } from '@forge/api';
 import { kvs,WhereConditions,Filter,FilterConditions } from '@forge/kvs';
 import { createPrivacyInventoryAdapter } from './forge-storage.js';
 import { inventoryStorage } from './cycle.js';
+import { inspectOperationalInventory } from './operational-inventory.js';
 import { fixtureAllowed,runFixture } from './fixture.js';
 import { runE2eFixture } from './e2e-fixture.js';
 import { runManagedFixture } from './managed-fixture.js';
@@ -13,14 +14,18 @@ import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
-  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified')return {statusCode:204};
+  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate')return {statusCode:204};
   try {
     const context=getAppContext();
     if(!fixtureAllowed(context,process.env)){
       console.info('PRIVACY_QA_SKIPPED');
       return {statusCode:204};
     }
-    if(mode==='inventory'){
+    if(mode==='inventory-candidate'){
+      const result=await inspectOperationalInventory(createPrivacyInventoryAdapter({kvs,WhereConditions}));
+      console.info('PRIVACY_CANDIDATE_INVENTORY_HELD',result);
+      if(!result.scanFinished||!result.observationsComplete)return {statusCode:500};
+    }else if(mode==='inventory'){
       const result=await inventoryStorage(createPrivacyInventoryAdapter({kvs,WhereConditions}));
       console.info('PRIVACY_INVENTORY_COUNTS',{accounts:result.accounts.length,records:result.records.length});
     }else if(mode==='fixture-transport-classified'){
