@@ -75,7 +75,7 @@ export function buildPdfDefinition(review, summary, generatedAt, reportDiagnosti
     line(`Full revalidation: ${comparison.fullOperations} | Minimal recovery: ${comparison.minimalOperations} | Avoided operations: ${comparison.avoidedOperations}`),
     line('Hypothetical baseline: renew every mandatory evidence record and request explicit approval, assuming fixed scope and equal unit operation costs. Not measured time or financial savings.'));
   content.push(line('Advisory only. Passing evidence is recorded, not independently verified. No operation or approval is executed by this report.'));
-  content.push(section('07 / Scope and confidentiality'), line('Snapshot of the loaded review, not a live certificate. Raw actor and internal record identifiers and evidence URLs are omitted as structured fields. Free-text descriptions and notes may contain sensitive information. Share only with authorized recipients.'));
+  content.push(section('07 / Scope and confidentiality'), line('Snapshot of the loaded review, not a live certificate. Raw actor and internal record identifiers and evidence URLs are omitted as structured fields. The Jira issue key, recorded decision dates and requirement/evidence references remain. Free-text descriptions and notes may contain sensitive information. Share only with authorized recipients.'));
   return {
     pageSize:'A4', pageMargins:[44,44,44,52],
     info:{title:`ScopeProof - ${review.issueKey} - revision ${review.revision}`, author:'ScopeProof'},

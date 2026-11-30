@@ -67,7 +67,7 @@ export function SettingsPage({ preview }: { preview: boolean }) {
         ['Review storage', preview ? 'Browser local storage' : 'Forge CES (legacy KVS read-only)'],
         ['Export formats', 'JSON / PDF'],
       ]}/>
-      <p>Exports reflect the loaded review. JSON includes raw records and internal identifiers. PDF omits structured internal identifiers and evidence URLs, but free text may contain sensitive information.</p>
+      <p>Exports reflect the loaded review. Minimized JSON uses report-local references and omits recorded identities, free text and evidence URLs; it is not anonymous. PDF includes the issue key and dates, omits structured actor identifiers and evidence URLs, but free text may contain sensitive information.</p>
       <p className="muted">Share exports only with authorized recipients.</p>
     </Panel>
     <Panel title="Current limitations">

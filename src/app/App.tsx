@@ -180,16 +180,16 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   function exportReport(){
     if(!review || !reportDiagnostic || !reportPublishable || busy)return;
     try {
-      const data=buildJsonReport(review, summary, reportDiagnostic, new Date().toISOString());
+      const data=buildJsonReport(review, summary, reportDiagnostic, new Date().toISOString(), 'minimized');
       const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-      try { const a=document.createElement('a');a.href=url;a.download=`scopeproof-${review.issueKey}.json`;a.click(); }
+      try { const a=document.createElement('a');a.href=url;a.download=`scopeproof-minimized-r${review.revision}.json`;a.click(); }
       finally { URL.revokeObjectURL(url); }
     } catch { setError('JSON report could not be exported. Inspect the loaded review and try again.'); }
   }
   return <>
     <AppShell active={active} onNavigate={setActive} projectKey={projectKey} preview={preview}
       sessionUser={localUsername} onLogout={onLogout} loggingOut={loggingOut} sessionError={sessionError}>
-      <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON</button>}</>} />
+      <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON (minimized)</button>}</>} />
       {!sessionReviews && preview && <div className="preview-banner">Local preview · sample data only. Jira access and Forge persistence become active after deployment.</div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}

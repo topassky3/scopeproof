@@ -3,6 +3,7 @@
 import { summarize } from '../../domain.js';
 import { matchesReviewSource } from '../../shared/review-intelligence.js';
 import { sameRecordValue } from '../../shared/record-equality.js';
+import { projectMinimizedJson } from './minimized-json.mjs';
 
 /** @type {WeakMap<object, {intelligence: import('../../shared/review-intelligence.js').ReviewIntelligence, report: unknown}>} */
 const origins = new WeakMap();
@@ -55,8 +56,11 @@ export function canPublishReport(review, summary, report) {
  * @param {S} summary
  * @param {ReturnType<typeof buildReportDiagnostic>} report
  * @param {string} generatedAt
+ * @param {'raw'|'minimized'} [mode]
  */
-export function buildJsonReport(review, summary, report, generatedAt) {
+export function buildJsonReport(review, summary, report, generatedAt, mode = 'raw') {
   if (!canPublishReport(review, summary, report)) throw new Error('REPORT_INSPECTION_REQUIRED');
+  if (mode === 'minimized') return projectMinimizedJson(review, summary, report, generatedAt);
+  if (mode !== 'raw') throw new Error('REPORT_INVALID_MODE');
   return structuredClone({ generatedAt, review, coverage: summary, reportIntelligence: report });
 }

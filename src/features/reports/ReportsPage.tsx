@@ -117,7 +117,7 @@ function AvailableReports({ review, summary, reportDiagnostic, diagnostic }: Rep
           {detail.snapshot.length ? <ul>{detail.snapshot.map((entry, i) => <li key={i}>{entry.requirementId || 'Unknown requirement'} v{entry.version ?? '?'} | {entry.evidenceId || 'Unknown evidence'}</li>)}</ul> : <p className="muted">No evidence snapshot recorded.</p>}
         </> : <p className="muted">Historical detail could not be uniquely matched to a stored record.</p>}
       </div>)}
-      <p className="muted">The JSON export includes raw review records, internal identifiers, coverage and the versioned diagnostic. Share it only with authorized recipients. PDF omits structured internal identifiers and evidence URLs, but may include sensitive descriptions and notes.</p>
+      <p className="muted">The minimized JSON export includes coverage, history and diagnostic with report-local references, without raw records, recorded actor identifiers, notes or evidence URLs. It is not anonymous. PDF includes the issue key, dates, descriptions and notes; it omits structured actor identifiers and evidence URLs. Share both only with authorized recipients.</p>
     </Panel>
   </div>;
 }
