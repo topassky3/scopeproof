@@ -2,40 +2,36 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReviewData } from '../types/review';
 import { collectActorIds, extractUserNames, userBulkPath } from './actor-names.mjs';
 
-/** Resolve only display names, as the current Jira user, without writing names to KVS. */
+/** Display names are ephemeral and bound to the exact currently loaded review. */
 export function useActorNames(review: ReviewData | null, enabled: boolean): Record<string, string> {
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [resolved, setResolved] = useState<{review: ReviewData; names: Record<string, string>} | null>(null);
   const ids = useMemo(() => collectActorIds(review), [review]);
-  const identity = ids.join('|');
-
   useEffect(() => {
-    if (!enabled || ids.length === 0) {
-      setNames({});
-      return;
-    }
+    setResolved(null);
+    if (!enabled || !review || ids.length === 0) return;
     let cancelled = false;
-    setNames({});
     (async () => {
       try {
         const { requestJira } = await import('@forge/bridge');
-        const resolved: Record<string, string> = {};
-        for (let i = 0; i < ids.length; i += 25) {
+        const names: Record<string, string> = {};
+        for (let i = 0; i < ids.length && !cancelled; i += 25) {
           const batch = ids.slice(i, i + 25);
           const url = userBulkPath(batch);
           if (!url) continue;
           const response = await requestJira(url, { headers: { Accept: 'application/json' } });
+          if (cancelled) return;
           if (!response.ok) continue;
           const data: unknown = await response.json();
-          Object.assign(resolved, extractUserNames(data, batch));
+          if (cancelled) return;
+          Object.assign(names, extractUserNames(data, batch));
         }
-        if (!cancelled) setNames(resolved);
+        if (!cancelled) setResolved({review,names});
       } catch {
-        // A missing permission, hidden profile, or Jira API outage must never block reviews.
-        if (!cancelled) setNames({});
+        if (!cancelled) setResolved(null);
       }
     })();
     return () => { cancelled = true; };
-  }, [enabled, identity]);
-
-  return names;
+  }, [enabled, review, ids]);
+  // The first render after a review switch must not show a previous result.
+  return enabled && resolved && resolved.review === review ? resolved.names : {};
 }

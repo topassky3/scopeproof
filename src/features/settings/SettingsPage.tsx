@@ -69,6 +69,7 @@ export function SettingsPage({ preview }: { preview: boolean }) {
       ]}/>
       <p>Exports reflect the loaded review. Minimized JSON uses report-local references and omits recorded identities, free text and evidence URLs; it is not anonymous. PDF includes the issue key and dates, omits structured actor identifiers and evidence URLs, but free text may contain sensitive information.</p>
       <p className="muted">Share exports only with authorized recipients.</p>
+      {!preview && <p className="muted">The selected issue is not saved in browser storage. After reload, open a review again in the project view. Historical profile names may be resolved as the acting Jira user and held in memory.</p>}
     </Panel>
     <Panel title="Current limitations">
       <p>Separate role management and notifications are not implemented. This page does not change policies, permissions or stored reviews.</p>

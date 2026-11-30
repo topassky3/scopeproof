@@ -39,5 +39,5 @@ export function actorLabel(actor, names = {}) {
   if (typeof name === 'string' && name.trim()) return name.trim();
   if (actor === 'demo' || actor === 'local-preview') return 'Demo user';
   if (!validId(actor)) return 'Unresolved actor';
-  return 'Jira user · ' + actor.slice(-6);
+  return 'Jira user · name unavailable';
 }

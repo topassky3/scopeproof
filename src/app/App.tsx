@@ -17,7 +17,7 @@ import { ReportsPage } from '../features/reports/ReportsPage';
 import { buildReportDiagnostic, buildJsonReport, canPublishReport } from '../features/reports/report-intelligence.js';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { useActorNames } from '../shared/actors/useActorNames';
-import { selectionScope, readSelection, rememberSelection, forgetSelection, matchesProject, type SelectionScope } from './review-selection.mjs';
+import { clearLegacySelections } from './review-selection.mjs';
 
 // The local preview is explicitly sample data; the installed Forge app talks to Jira + Forge KVS.
 const preview = import.meta.env.DEV;
@@ -36,7 +36,6 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   const [active,setActive]=useState<PageId>('Overview');
   const sessionReviews = Boolean(localUsername && csrfToken) && active === 'Reviews';
   const issueInputRef = useRef<HTMLInputElement>(null);
-  const selectionRef = useRef<SelectionScope | null>(null);
   const loadingReviewRef = useRef(false);
   const [initializing,setInitializing] = useState(!preview);
   const [issueKey,setIssueKey]=useState(preview?'ACO-142':'');
@@ -68,15 +67,11 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   const actorNames = useActorNames(review, !preview);
 
   useEffect(()=>{ if (preview) return;
+    clearLegacySelections(() => window.sessionStorage);
     (async()=>{try { const {view}=await import('@forge/bridge');const c:any=await view.getContext();
       const issue=c?.extension?.issue?.key; const project=c?.extension?.project?.key;
       if(project)setProjectKey(project);
-      selectionRef.current = selectionScope(c);
       if(issue) { await fetchReview(issue); }
-      else {
-        const remembered = readSelection(selectionRef.current, () => window.sessionStorage);
-        if(remembered) await fetchReview(remembered, true);
-      }
     }catch(e:any){setError(e?.message ?? 'Could not load Jira context');}
     finally {setInitializing(false);}})();
   },[]);
@@ -102,7 +97,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     (async()=>{try{const {invoke}=await import('@forge/bridge');const rows:any=await invoke('listReviews',{projectKey});setList(rows??[]);}catch{/* Browsing an inaccessible project yields no rows. */}})();
   },[projectKey,review]);
 
-  async function fetchReview(key:string, restoring = false){
+  async function fetchReview(key:string){
     const clean=key.trim().toUpperCase(); if(!clean){setError('Enter a Jira issue key first.');return;}
     if(loadingReviewRef.current) return;
     loadingReviewRef.current = true;
@@ -113,24 +108,18 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       }
       else {
         const {invoke}=await import('@forge/bridge');
-        // A remembered key is a hint, never an authorization or cached review.
+        // Always load through the acting-user Jira resolver.
         const data:any=await invoke('getReview',{issueKey:clean});
         const loaded=data?.review;
         if(!loaded || typeof loaded.issueKey !== 'string') throw new Error('Invalid review response');
         if(!readReviewForUse(loaded).ok) throw new Error('REVIEW_INSPECTION_REQUIRED');
-        const scope=selectionRef.current;
-        if(restoring && !matchesProject(scope,loaded)) throw new Error('Review no longer belongs to this project');
         setIssueKey(loaded.issueKey);setInputKey(loaded.issueKey);setReview(loaded);
-        rememberSelection(scope,loaded,() => window.sessionStorage);
       }
       setNotice('Review loaded.');
     }catch(e:any){
       // A failed lookup must not leave an old review available for decisions or exports.
       setReview(null);
-      if(restoring) {
-        forgetSelection(selectionRef.current,() => window.sessionStorage);
-        setError('The previous review could not be restored. Open a Jira issue to continue.');
-      } else setError(e?.message??'Issue not accessible');
+      setError(e?.message??'Issue not accessible');
     }finally{loadingReviewRef.current=false;setBusy(false);}
   }
   async function change(type:string,props:Record<string,any>={}){

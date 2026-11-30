@@ -31,9 +31,11 @@ test('Only displays explicitly returned allowed profile names', () => {
   assert.equal(actorLabel(A,actual),'Jane QA');
 });
 
-test('Missing profile falls back to stable pseudonymous label, not full account id', () => {
+test('Missing profile falls back to a generic label without an account id suffix', () => {
   const label=actorLabel(A,{});
-  assert.equal(label,'Jira user · bf4f83');
+  assert.equal(label,'Jira user · name unavailable');
+  assert.equal(label,actorLabel(B,{}));
+  assert.ok(!label.includes(A.slice(-6)));
   assert.ok(!label.includes(A));
   assert.equal(actorLabel('demo',{}),'Demo user');
   assert.equal(actorLabel(null,{}),'Not recorded');
@@ -49,4 +51,20 @@ test('Display labels are shared between History and Evidence; original audit ids
   assert.match(evidence,/actorLabel\(selected\.actor, actorNames\)/);
   assert.match(history,/actorLabel\(event\.actor, actorNames\)/);
   assert.match(manifest,/read:jira-user/);
+});
+
+test('I05B3B actor display never resolves operation or erased markers to names',()=>{
+  const marker='operation/12345678-1234-4123-8123-123456789abc';
+  const erased='privacy-erased/12345678-1234-4123-8123-123456789abc';
+  assert.deepEqual(collectActorIds({events:[{actor:marker},{actor:erased}]}),[]);
+  assert.equal(actorLabel(marker,{[marker]:'Forbidden'}),'Authorized operation · identity not recorded');
+  assert.equal(actorLabel(erased,{[erased]:'Forbidden'}),'Actor erased');
+});
+test('I05B3B profile results are scoped to current review and cancellation, without storage',()=>{
+  const hook=readFileSync(new URL('../src/shared/actors/useActorNames.ts',import.meta.url),'utf8');
+  assert.match(hook,/enabled && resolved && resolved\.review === review/);
+  assert.match(hook,/ids.length && !cancelled/);
+  assert.match(hook,/if \(cancelled\) return/);
+  assert.match(hook,/if \(!cancelled\) setResolved\(\{review,names\}\)/);
+  assert.doesNotMatch(hook,/localStorage|sessionStorage/);
 });

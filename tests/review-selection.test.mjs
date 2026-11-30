@@ -1,51 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {selectionScope,matchesProject,readSelection,rememberSelection,forgetSelection} from '../src/app/review-selection.mjs';
-const context = {moduleKey:'scopeproof-project',cloudId:'site-a',accountId:'user-a',environmentId:'env-a',extension:{project:{id:'10001',key:'ACD'}}};
-const review = {issueKey:'ACD-1',projectId:'10001',projectKey:'ACD',summary:'Never cached',events:[{description:'Never cached'}]};
-function memory(){const map=new Map();return {map,provider:()=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)})};}
-
-test('Project page remembers only a confirmed issue key and restores it on reload',()=>{
- const {map,provider}=memory(),scope=selectionScope(context);
- assert.ok(scope);assert.equal(readSelection(scope,provider),null);
- assert.equal(rememberSelection(scope,review,provider),true);
- assert.deepEqual([...map.values()],['ACD-1']);
- assert.equal(readSelection(selectionScope(structuredClone(context)),provider),'ACD-1');
-});
-test('Different account, cloud, environment and project never share selection',()=>{
- const {provider}=memory(),scope=selectionScope(context);
- rememberSelection(scope,review,provider);
- for(const changed of [{...context,accountId:'user-b'},{...context,cloudId:'site-b'},{...context,environmentId:'env-b'},{...context,extension:{project:{id:'10002',key:'ACD'}}}]) {
-   assert.equal(readSelection(selectionScope(changed),provider),null);
- }
-});
-test('Missing identity and explicit issue panel never restore project preference',()=>{
- assert.equal(selectionScope({...context,accountId:undefined}),null);
- assert.equal(selectionScope({...context,moduleKey:'scopeproof-issue'}),null);
- assert.equal(selectionScope({...context,extension:{...context.extension,issue:{key:'ACD-2'}}}),null);
-});
-test('Invalid keys and mismatched project response cannot be restored or remembered',()=>{
- const {map,provider}=memory(),scope=selectionScope(context);
- for(const key of ['OTHER-1','ACD-0','ACD-1/path','ACD-1-extra','ACD-01']){
-   map.set(scope.key,key);assert.equal(readSelection(scope,provider),null);
-   assert.equal(rememberSelection(scope,{...review,issueKey:key},provider),false);
- }
- assert.equal(matchesProject(scope,{...review,projectId:'999'}),false);
- assert.equal(rememberSelection(scope,{...review,projectKey:'OTHER'},provider),false);
- forgetSelection(scope,provider);assert.equal(readSelection(scope,provider),null);
-});
-test('Blocked browser storage does not prevent normal review access',()=>{
- const blocked=()=>{throw new Error('SecurityError')},scope=selectionScope(context);
- assert.equal(readSelection(scope,blocked),null);
- assert.equal(rememberSelection(scope,review,blocked),false);
- assert.doesNotThrow(()=>forgetSelection(scope,blocked));
-});
-test('Restoration is read-only and uses existing authorized resolver, not a cached review',()=>{
- const app=readFileSync(new URL('../src/app/App.tsx',import.meta.url),'utf8');
- assert.match(app,/if\(remembered\) await fetchReview\(remembered, true\)/);
- assert.match(app,/invoke\('getReview',\{issueKey:clean\}\)/);
- assert.match(app,/restoring && !matchesProject\(scope,loaded\)/);
- assert.match(app,/forgetSelection\(selectionRef.current/);
- assert.match(app,/disabled=\{busy \|\| initializing\}/);
-});
+import {clearLegacySelections} from '../src/app/review-selection.mjs';
+const old = 'scopeproof:selected-review:v1:';
+function memory(entries){const map=new Map(entries);return {map,provider:()=>({get length(){return map.size;},key:i=>[...map.keys()][i]??null,removeItem:k=>map.delete(k),getItem(){throw Error('MUST_NOT_READ');},setItem(){throw Error('MUST_NOT_WRITE');},clear(){throw Error('MUST_NOT_CLEAR');}})};}
+const app=()=>readFileSync(new URL('../src/app/App.tsx',import.meta.url),'utf8');
+test('I05B3B cleanup removes only obsolete ScopeProof preference keys',()=>{const {map,provider}=memory([[old+'["site","account","env","project"]','ACD-1'],['other-app','keep'],['scopeproof-preview:anonymous','keep'],['scopeproof:selected-review:v2:future','keep']]);assert.equal(clearLegacySelections(provider),1);assert.deepEqual([...map.keys()],['other-app','scopeproof-preview:anonymous','scopeproof:selected-review:v2:future']);});
+test('I05B3B adjacent legacy keys across accounts removed without reading values',()=>{const {map,provider}=memory([[old+'a','A'],[old+'b','B'],[old+'c','C'],['other','D']]);assert.equal(clearLegacySelections(provider),3);assert.deepEqual([...map.keys()],['other']);});
+test('I05B3B cleanup is idempotent and does not create preferences',()=>{const {map,provider}=memory([[old+'x','A']]);assert.equal(clearLegacySelections(provider),1);assert.equal(clearLegacySelections(provider),0);assert.equal(map.size,0);});
+test('I05B3B blocked storage does not block normal review access',()=>{assert.equal(clearLegacySelections(()=>{throw Error('SecurityError');}),0);assert.equal(clearLegacySelections(()=>({get length(){throw Error('SecurityError');}})),0);});
+test('I05B3B partial removal failure does not prevent subsequent cleanup',()=>{const removed=[];assert.equal(clearLegacySelections(()=>({length:3,key:i=>[old+'a',old+'b',old+'c'][i],removeItem:k=>{if(k.endsWith('b'))throw Error('blocked');removed.push(k);}})),2);assert.deepEqual(removed,[old+'a',old+'c']);});
+test('I05B3B no enumeration of values and no broad storage clearing',()=>{const source=readFileSync(new URL('../src/app/review-selection.mjs',import.meta.url),'utf8');assert.doesNotMatch(source,/\.(?:getItem|setItem|clear)\s*\(/);});
+test('I05B3B installed application only cleans obsolete session preference',()=>{const source=app();assert.match(source,/if \(preview\) return;[\s\S]*?clearLegacySelections\(\(\) => window.sessionStorage\)/);assert.equal((source.match(/window\.sessionStorage/g)??[]).length,1);assert.doesNotMatch(source,/rememberSelection|readSelection|selectionScope|forgetSelection/);});
+test('I05B3B explicit Jira issue still loads via authorized resolver',()=>{const source=app();assert.match(source,/if\(issue\) \{ await fetchReview\(issue\); \}/);assert.match(source,/invoke\('getReview',\{issueKey:clean\}\)/);assert.match(source,/disabled=\{busy \|\| initializing\}/);});
+test('I05B3B project view no longer automatically restores old issue',()=>{const source=app();assert.doesNotMatch(source,/remembered|restoring|selectionRef/);assert.match(source,/Open a Jira issue to begin/);});
+test('I05B3B failed lookup still clears stale review; local preview remains separate',()=>{const source=app();assert.match(source,/setReview\(null\)/);assert.match(source,/if\(preview && review\)localStorage\.setItem/);assert.match(source,/window\.addEventListener\('storage', onStorage\)/);});
