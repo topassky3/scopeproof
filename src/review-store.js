@@ -4,7 +4,7 @@ import { blankReview, applyCommand } from './domain.js';
 import { requireReviewForUse, storedReviewRow } from './review-read.js';
 import { sameRecordValue } from './shared/record-equality.js';
 import { applyMinimalCommand, assertMinimalOperationActors } from './privacy/minimal-operation.js';
-import { NAMED, MINIMAL } from './privacy/actor-mode.js';
+import { NAMED, MINIMAL, resolvePrivacyWriteMode } from './privacy/actor-mode.js';
 export const MAX_REVIEW_BYTES = 220 * 1024;
 const absent = value => value === undefined || value === null;
 const key = issue => `review:${issue.id}`;
@@ -25,7 +25,8 @@ function inspectOperationHistory(review) {
     try { assertMinimalOperationActors(review); } catch { throw Error('REVIEW_INSPECTION_REQUIRED'); }
   }
 }
-export function createReviewStore(io, {actorMode = NAMED} = {}) {
+export function createReviewStore(io, {actorMode = NAMED, writeMode = 'disabled'} = {}) {
+  const writes = resolvePrivacyWriteMode({SCOPEPROOF_PRIVACY_WRITE_MODE:writeMode});
   if (actorMode !== NAMED && actorMode !== MINIMAL) throw Error('ACTOR_MODE_INVALID');
   async function load(issue) {
     const record = await io.get(key(issue));
@@ -45,6 +46,7 @@ export function createReviewStore(io, {actorMode = NAMED} = {}) {
     return { review, derived };
   }
   async function command(issue, command, actor) {
+    if (writes === 'frozen') throw Error('PRIVACY_WRITES_FROZEN');
     const old = await load(issue);
     let updated;
     if (actorMode === MINIMAL) {

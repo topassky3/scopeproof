@@ -3,7 +3,7 @@ import api, { route } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
 import { createCesAdapter } from './ces-adapter.js';
 import { createReviewStore } from './review-store.js';
-import { resolveActorMode } from './privacy/actor-mode.js';
+import { resolveActorMode, resolvePrivacyWriteMode } from './privacy/actor-mode.js';
 import { createAuthorizedCommand } from './privacy/authorized-command.js';
 
 // Forge's ESM bundler can expose the CommonJS resolver as a namespace object.
@@ -12,7 +12,8 @@ const Resolver = ResolverModule.default ?? ResolverModule;
 const resolver = new Resolver();
 const validKey = (key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(key);
 const actorMode = resolveActorMode(process.env); // live minimal activation explicitly blocked
-const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:process.env.SCOPEPROOF_PRIVACY_WRITE_MODE==='managed'}), {actorMode});
+const writeMode = resolvePrivacyWriteMode(process.env);
+const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:writeMode==='managed'}), {actorMode,writeMode});
 
 async function jiraIssue(issueKey) {
   const key = String(issueKey ?? '').trim().toUpperCase();

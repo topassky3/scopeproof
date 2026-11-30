@@ -59,6 +59,7 @@ export function SettingsPage({ preview }: { preview: boolean }) {
         <li><code>read:jira-work</code> - Read Jira work data</li>
         <li><code>read:jira-user</code> - Read Jira user data</li>
         <li><code>storage:app</code> - App storage</li>
+        <li><code>report:personal-data</code> - Personal data reporting scope (operational reporting is not enabled in this candidate)</li>
       </ul>
     </Panel>
     <Panel title="Data management">
@@ -69,6 +70,7 @@ export function SettingsPage({ preview }: { preview: boolean }) {
       ]}/>
       <p>Exports reflect the loaded review. Minimized JSON uses report-local references and omits recorded identities, free text and evidence URLs; it is not anonymous. PDF includes the issue key and dates, omits structured actor identifiers and evidence URLs, but free text may contain sensitive information.</p>
       <p className="muted">Share exports only with authorized recipients.</p>
+      <p className="muted">Automatic retention and deletion are not implemented. Downloaded copies remain under the recipient's control.</p>
       {!preview && <p className="muted">The selected issue is not saved in browser storage. After reload, open a review again in the project view. Historical profile names may be resolved as the acting Jira user and held in memory.</p>}
     </Panel>
     <Panel title="Current limitations">

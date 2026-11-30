@@ -65,10 +65,10 @@ test('Settings revalidation and concurrency wording matches current behavior wit
 });
 
 test('Settings documents manifest scopes and acting-user edit checks without claiming separate roles', () => {
-  const block = manifest.split(/\r?\n/).filter(line=>/^\s+- (?:read:|storage:)/.test(line)).map(line=>line.trim().slice(2)).sort();
+  const block = manifest.split(/\r?\n/).filter(line=>/^\s+- (?:read:|storage:|report:)/.test(line)).map(line=>line.trim().slice(2)).sort();
   const declared = [...page.matchAll(/<code>([^<]+)<\/code>/g)].map(m=>m[1]).sort();
   assert.deepEqual(declared, block);
-  assert.deepEqual(block,['read:jira-user','read:jira-work','storage:app']);
+  assert.deepEqual(block,['read:jira-user','read:jira-work','report:personal-data','storage:app']);
   assert.match(resolver,/api\.asUser\(\)\.requestJira/);
   assert.match(resolver,/permissions=EDIT_ISSUES/);
   assert.match(resolver,/EDIT_ISSUES\?\.havePermission/);

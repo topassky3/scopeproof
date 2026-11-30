@@ -8,13 +8,13 @@ const issue=i=>({id:String(i),key:`QA-${i}`,summary:`Issue ${i}`,projectId:'42',
 const cmd=(expectedRevision,title='Synthetic requirement')=>({type:'addRequirement',expectedRevision,title});
 function mock(){
  const data=new Map(),legacy=new Map(),writes=[];let gate,fail,hidden=false,reverse=false,allowEdit=true;const handlers={};
- class Filter{and(k,v){this.condition={k,v};return this;}}
+ class Filter{conditions=[];and(k,v){this.conditions.push({k,v});return this;}}
  const FilterConditions={equalTo:v=>({eq:v})};
  const clone=structuredClone;
  async function get(k){const value=clone(data.get(k));if(gate?.key===k&&gate.count>0){const g=gate;if(--g.count===0)g.release();await g.wait;}return reverse&&value?Object.fromEntries(Object.entries(value).reverse()):value;}
- async function put(k,v,expected){if(fail==='before')throw Error('MOCK_TRANSPORT');if(expected===null?data.has(k):data.get(k)?.revision!==expected)throw Error('MOCK_CONDITION');data.set(k,clone(v));writes.push(k);if(fail==='after')throw Error('MOCK_LOST_RESPONSE');}
+ async function put(k,v,expected,token){if(fail==='before')throw Error('MOCK_TRANSPORT');if(expected===null?data.has(k):(data.get(k)?.revision!==expected||data.get(k)?.token!==token))throw Error('MOCK_CONDITION');data.set(k,clone(v));writes.push(k);if(fail==='after')throw Error('MOCK_LOST_RESPONSE');}
  const entity={get,set:async(k,v,o)=>{assert.deepEqual(o,{keyPolicy:'FAIL_IF_EXISTS'});await put(k,v,null);},query:()=>{let project,offset=0,limit=40;const q={index:(n,o)=>{assert.equal(n,'by-project-issue');project=o.partition[0];return q;},limit:n=>{limit=n;return q;},cursor:c=>{offset=Number(c);return q;},getMany:async()=>{const all=hidden?[]:[...data.entries()].filter(([,v])=>v.projectId===project).map(([key,value])=>({key,value:clone(value)}));return {results:all.slice(offset,offset+limit),nextCursor:all.length>offset+limit?String(offset+limit):undefined};}};return q;}};
- const kvs={entity:n=>{assert.equal(n,'scopeproof-review');return entity;},get:async k=>clone(legacy.get(k)),transact:()=>({set:(k,v,o)=>({execute:async()=>{assert.equal(o.entityName,'scopeproof-review');assert.equal(o.conditions.condition.k,'revision');await put(k,v,o.conditions.condition.v.eq);}})})};
+ const kvs={entity:n=>{assert.equal(n,'scopeproof-review');return entity;},get:async k=>clone(legacy.get(k)),transact:()=>({set:(k,v,o)=>({execute:async()=>{assert.equal(o.entityName,'scopeproof-review');assert.deepEqual(o.conditions.conditions.map(c=>c.k),['revision','token']);await put(k,v,o.conditions.conditions[0].v.eq,o.conditions.conditions[1].v.eq);}})})};
  class ResolverModule{define(n,f){handlers[n]=f;}getDefinitions(){return handlers;}}
  const route=(strings,...v)=>strings.reduce((s,x,i)=>s+x+(i<v.length?v[i]:''),'');
  const api={asUser:()=>({requestJira:async path=>{const response=(data,status=200)=>({ok:status===200,status,json:async()=>data});if(path.includes('/mypermissions?'))return response({permissions:{EDIT_ISSUES:{havePermission:allowEdit}}});if(path.endsWith('/project/QA'))return response({id:'42',key:'QA'});const i=Number(path.match(/\/issue\/QA-(\d+)\?/u)?.[1]);if(i===99)return response({},403);if(i){const x=issue(i);return response({id:x.id,key:x.key,fields:{summary:x.summary,project:{id:x.projectId,key:x.projectKey}}});}throw Error('UNEXPECTED_JIRA_REQUEST');}})};

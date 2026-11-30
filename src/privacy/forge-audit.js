@@ -3,6 +3,7 @@ import { kvs,WhereConditions,Filter,FilterConditions } from '@forge/kvs';
 import { createPrivacyInventoryAdapter } from './forge-storage.js';
 import { inventoryStorage } from './cycle.js';
 import { inspectOperationalInventory } from './operational-inventory.js';
+import { resolvePrivacyWriteMode, auditAllowedForWriteMode } from './actor-mode.js';
 import { fixtureAllowed,runFixture } from './fixture.js';
 import { runE2eFixture } from './e2e-fixture.js';
 import { runManagedFixture } from './managed-fixture.js';
@@ -16,6 +17,7 @@ export async function handler() {
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
   if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate')return {statusCode:204};
   try {
+    if(!auditAllowedForWriteMode(resolvePrivacyWriteMode(process.env),mode))return {statusCode:204};
     const context=getAppContext();
     if(!fixtureAllowed(context,process.env)){
       console.info('PRIVACY_QA_SKIPPED');

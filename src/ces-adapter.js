@@ -12,7 +12,10 @@ export function createCesAdapter({kvs,Filter,FilterConditions,managed=false}, eq
   legacyGet:key=>kvs.get(key),
   legacyIndex:projectId=>kvs.get(`project:${projectId}:issues`),
   createIfAbsent:(key,value)=>entity().set(key,value,{keyPolicy:'FAIL_IF_EXISTS'}),
-  replaceIfRevision:(key,revision,value)=>kvs.transact().set(key,value,{entityName:ENTITY,conditions:new Filter().and('revision',eq(revision))}).execute(),
+  replaceIfRevision:(key,revision,value,oldToken)=>{
+   if(typeof oldToken!=='string'||!oldToken)throw Error('SDK_RECEIPT_TOKEN_REQUIRED');
+   return kvs.transact().set(key,value,{entityName:ENTITY,conditions:new Filter().and('revision',eq(revision)).and('token',eq(oldToken))}).execute();
+  },
   ...(guarded?{createIfAbsent:guarded.createIfAbsent,replaceIfRevision:guarded.replaceIfRevision}:{}),
   async listPage(projectId,cursor){
    let q=entity().query().index(INDEX,{partition:[String(projectId)]}).limit(40);
