@@ -13,11 +13,18 @@ modules:
       resource: frontend
       resolver:
         function: main-resolver
+  trigger:
+    - key: scopeproof-install-capture
+      function: privacy-install-capture
+      events:
+        - avi:forge:installed:app
   scheduledTrigger:
     - key: scopeproof-privacy-audit
       function: privacy-audit
       interval: fiveMinute
   function:
+    - key: privacy-install-capture
+      handler: privacy/forge-installation.handler
     - key: privacy-audit
       handler: privacy/forge-audit.handler
       timeoutSeconds: 300
