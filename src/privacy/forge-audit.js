@@ -14,6 +14,9 @@ import { runManagedFixture } from './managed-fixture.js';
 import { runTransportProbe } from './transport-probe.js';
 import { createTransportFixtureJournal,createClassifiedTransportFixtureJournal } from './forge-journal.js';
 import { runClassifiedTransportProbe } from './classified-transport-probe.js';
+import { inspectStagingManaged } from './staging-managed-inspection.js';
+import { readReviewForUse } from '../review-read.js';
+import { actorInventory } from './review-data.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
@@ -25,6 +28,14 @@ export async function handler() {
       console.info('PRIVACY_STAGING_BOOTSTRAP',result);
       return {statusCode:result.status==='initialized'||result.reason==='control-already-present'?204:500};
     }catch{console.error('PRIVACY_STAGING_BOOTSTRAP_FAILED');return {statusCode:500};}
+  }
+  // E1: read-only observation of the one approved staging QA record.
+  if(process.env.SCOPEPROOF_E1_INSPECT!==undefined){
+    try{
+      const result=await inspectStagingManaged({kvs,validateReview:readReviewForUse,actorInventory},getAppContext(),process.env);
+      console.info('PRIVACY_STAGING_MANAGED_INSPECTION',result);
+      return {statusCode:result.status==='observed'?204:500};
+    }catch{console.error('PRIVACY_STAGING_MANAGED_INSPECTION_FAILED');return {statusCode:500};}
   }
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
   if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate'&&mode!=='legacy-inspection'&&mode!=='residual-inspection')return {statusCode:204};
