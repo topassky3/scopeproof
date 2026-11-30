@@ -4,6 +4,7 @@ import { createPrivacyInventoryAdapter } from './forge-storage.js';
 import { inventoryStorage } from './cycle.js';
 import { inspectOperationalInventory } from './operational-inventory.js';
 import { inspectLegacyCandidates } from './legacy-inspection.js';
+import { inspectResidual } from './residual-inspection.js';
 import { resolvePrivacyWriteMode, auditAllowedForWriteMode } from './actor-mode.js';
 import { fixtureAllowed,runFixture } from './fixture.js';
 import { runE2eFixture } from './e2e-fixture.js';
@@ -16,7 +17,7 @@ import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
   const mode=process.env.SCOPEPROOF_PRIVACY_MODE;
-  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate'&&mode!=='legacy-inspection')return {statusCode:204};
+  if(mode!=='inventory'&&mode!=='fixture-report'&&mode!=='fixture-e2e'&&mode!=='fixture-managed'&&mode!=='fixture-transport'&&mode!=='fixture-transport-classified'&&mode!=='inventory-candidate'&&mode!=='legacy-inspection'&&mode!=='residual-inspection')return {statusCode:204};
   try {
     if(!auditAllowedForWriteMode(resolvePrivacyWriteMode(process.env),mode))return {statusCode:204};
     const context=getAppContext();
@@ -24,7 +25,17 @@ export async function handler() {
       console.info('PRIVACY_QA_SKIPPED');
       return {statusCode:204};
     }
-    if(mode==='legacy-inspection'){
+    if(mode==='residual-inspection'){
+      const io=createPrivacyInventoryAdapter({kvs,WhereConditions});
+      const result=await inspectResidual({...io,readAux:async(source,key)=>{
+        if(source==='job')return kvs.entity('scopeproof-privacy-job').get(key);
+        if(source==='ces')return kvs.entity('scopeproof-review').get(key);
+        if(source==='kvs')return kvs.get(key);
+        throw Error('RESIDUAL_AUX_SOURCE');
+      }},inventoryStorage);
+      console.info('PRIVACY_RESIDUAL_INSPECTION_HELD',result);
+      if(!result.scanFinished||!result.observationsComplete)return {statusCode:500};
+    }else if(mode==='legacy-inspection'){
       const result=await inspectLegacyCandidates(createPrivacyInventoryAdapter({kvs,WhereConditions}));
       console.info('PRIVACY_LEGACY_INSPECTION_HELD',result);
       if(!result.scanFinished||!result.observationsComplete)return {statusCode:500};
