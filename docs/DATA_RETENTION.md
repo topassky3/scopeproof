@@ -2,8 +2,8 @@
 
 > DRAFT — NOT EFFECTIVE — owner approval and operational readiness pending. Candidate source: `dd1ba777425d350d3afdb31987a44fc1b11021ca` (2026-11-30). Do not publish as an effective notice until the release checklist is satisfied.
 
-## Proposed evaluation rule
-Review need at evaluation end and target removal of unnecessary evaluation records and authorized evaluation downloads within 30 calendar days after that end, subject to verified rights, lawful retention, active incidents and documented exceptions. This is an owner-review proposal, not a deployed automatic deletion policy or a waiting period for rights requests. Confirm evaluation end date, accountable owner, permitted purposes and actual deletion capability before approving. Retain no personal data solely because business history is valuable; assess whether de-identification or removal is required and possible.
+## Owner-selected evaluation rule (not effective)
+Review need at evaluation end and target removal of unnecessary evaluation records and authorized evaluation downloads within 30 calendar days after that end, subject to verified rights, lawful retention, active incidents and documented exceptions. The owner selected this target on 2026-11-30. It remains a proposal for the effective policy, not a deployed automatic deletion policy or a waiting period for rights requests. Existing development history is to be preserved provisionally; this does not override valid rights requests or mandatory duties. No deletion is authorized by this decision. Confirm evaluation end date, accountable owner, permitted purposes and actual deletion capability before approving. Retain no personal data solely because business history is valuable; assess whether de-identification or removal is required and possible.
 
 | Surface | Current behavior | Required disposition evidence |
 |---|---|---|

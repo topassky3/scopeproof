@@ -7,14 +7,14 @@
 | Gate | Required evidence | State |
 |---|---|---|
 | Source baseline | Exact base commit, 496/496 local tests, build/lint; record candidate commit and current CI/audit | Base observed; new validation pending |
-| Provider and contacts | Confirm legal identity, roles, basis, private monitored privacy/security channel, applicable law and complaint routes | OPEN |
+| Provider and contacts | Provider and designated support/privacy email supplied; verify roles, basis, required contact details, channel monitoring, applicable law and complaint routes | PARTIAL |
 | Policy approval | Finalize terms, notices and retention rule, publish accessible URLs, verify console links | OPEN |
-| Attribution | Owner selects named or future minimal mode and acknowledges tradeoff; no exemption inferred | OPEN |
+| Attribution | Owner selected named attribution on 2026-11-30; no exemption inferred; live reporting and rights remain open | DECISION RECORDED |
 | Inventory | Authorized dev installation, exact installed version, complete scope proof, residual and historic copies | OPEN |
 | Maintenance | Verified quiescence and no bypass writers, registry and conditional writes tested in cloud | OPEN |
 | Rights | Working authorized channel and verified treatment across CES/KVS, text, journals, exports and other copies | OPEN |
 | Reporting | Supported cycle/retry semantics and recurring operational path, remediation and recovery proven | OPEN |
-| Retention | Approved actual disposal workflow and exceptions; no automatic deletion claim | OPEN |
+| Retention | Owner selected 30-day post-evaluation target and provisional history preservation; actual disposal workflow, exceptions and authorization pending | PARTIAL |
 | Jira QA | Two authorized test accounts, denied access, concurrent writes, revalidation, history, reports, mobile and keyboard; stale exports tested | OPEN |
 | Production | Explicit owner approval, exact version, scopes, safe configuration, rollback plan | OPEN |
 | Independent install | External site administrator, Jira-only sharing, exact version and workflow validated | OPEN |

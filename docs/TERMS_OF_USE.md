@@ -3,7 +3,7 @@
 > DRAFT — NOT EFFECTIVE — owner approval and operational readiness pending. Candidate source: `dd1ba777425d350d3afdb31987a44fc1b11021ca` (2026-11-30). Do not publish as an effective notice until the release checklist is satisfied.
 
 ## Provider and acceptance
-**[OWNER TO CONFIRM provider identity, contact, governing law and applicable terms]**. Intended use is a limited evaluation on an authorized Jira Cloud installation; no commercial subscription or SLA is offered by this draft. The final terms and privacy notice must be made available before installation. An authorized site administrator must accept applicable platform and app terms; no provision overrides mandatory rights.
+**Juan Felipe Orozco Cortés** (individual provider); designated support contact: **orozjuanfelipe@gmail.com**. Governing law and applicable terms remain pending legal review. Intended use is a limited evaluation on an authorized Jira Cloud installation; no commercial subscription or SLA is offered by this draft. The final terms and privacy notice must be made available before installation. An authorized site administrator must accept applicable platform and app terms; no provision overrides mandatory rights.
 
 ## Permitted use
 Use authorized Jira issues and preferably synthetic evaluation content. Do not upload secrets, unlawful material or unnecessary personal data; do not bypass Jira permissions, interfere with other installations, or misuse exported reports. Site administrators are responsible for choosing authorized participants and reviewing their Jira permissions.
