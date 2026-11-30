@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { blankReview, applyCommand } from './domain.js';
 import { requireReviewForUse, storedReviewRow } from './review-read.js';
 import { sameRecordValue } from './shared/record-equality.js';
+import { applyMinimalCommand, assertMinimalOperationActors } from './privacy/minimal-operation.js';
+import { NAMED, MINIMAL } from './privacy/actor-mode.js';
 export const MAX_REVIEW_BYTES = 220 * 1024;
 const absent = value => value === undefined || value === null;
 const key = issue => `review:${issue.id}`;
@@ -15,15 +17,28 @@ function checked(record, issue) {
   }
   return requireReviewForUse(record.review, issue);
 }
-export function createReviewStore(io) {
+// Any operation namespace actor (including a malformed one) triggers inspection.
+const hasOperationActor = review => [...review.events, ...review.evidence, ...review.approvals,
+  ...review.requirements.flatMap(r=>r.versions)].some(item=>typeof item.actor==='string' && item.actor.startsWith('operation/'));
+function inspectOperationHistory(review) {
+  if (hasOperationActor(review)) {
+    try { assertMinimalOperationActors(review); } catch { throw Error('REVIEW_INSPECTION_REQUIRED'); }
+  }
+}
+export function createReviewStore(io, {actorMode = NAMED} = {}) {
+  if (actorMode !== NAMED && actorMode !== MINIMAL) throw Error('ACTOR_MODE_INVALID');
   async function load(issue) {
     const record = await io.get(key(issue));
     if (!absent(record)) {
-      return { record, review: record.review, derived: checked(record, issue), exists: true };
+      const derived = checked(record, issue);
+      inspectOperationHistory(record.review);
+      return { record, review: record.review, derived, exists: true };
     }
     const legacy = await io.legacyGet(key(issue));
     const review = absent(legacy) ? blankReview(issue) : legacy;
-    return { record: null, review, derived: requireReviewForUse(review, issue), exists: !absent(legacy) };
+    const derived = requireReviewForUse(review, issue);
+    inspectOperationHistory(review);
+    return { record: null, review, derived, exists: !absent(legacy) };
   }
   async function getReview(issue) {
     const { review, derived } = await load(issue);
@@ -31,7 +46,18 @@ export function createReviewStore(io) {
   }
   async function command(issue, command, actor) {
     const old = await load(issue);
-    const updated = applyCommand(old.review, command, actor);
+    let updated;
+    if (actorMode === MINIMAL) {
+      // No cutover/migration and no assumption that a shadow KVS is harmless.
+      if ((!old.record && old.exists) || (old.record && !absent(await io.legacyGet(key(issue))))) {
+        throw Error('MINIMAL_LEGACY_RECORD_PRESENT');
+      }
+      if (old.record && assertMinimalOperationActors(old.review) === 0) throw Error('MINIMAL_EXISTING_EMPTY_RECORD');
+      updated = applyMinimalCommand(old.review, command);
+    } else {
+      if (hasOperationActor(old.review)) throw Error('ACTOR_MODE_TRANSITION_BLOCKED');
+      updated = applyCommand(old.review, command, actor);
+    }
     // Compare canonical JSON values: storage uses JSON serialization.
     const value = JSON.parse(JSON.stringify({projectId:String(issue.projectId), issueKey:issue.key,
       revision:String(updated.revision), token:randomUUID(), review:updated}));

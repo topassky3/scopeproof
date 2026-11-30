@@ -80,12 +80,22 @@ test('Boundary wiring: resolver authorizes before storage and validates before c
   assert.doesNotMatch(source,/\bsummarize\(/);
   assert.match(source,/const issue = await jiraIssue\(payload.issueKey\);\s*return store.getReview\(issue\)/);
   const command=source.slice(source.indexOf("resolver.define('command'"),source.indexOf("resolver.define('listReviews'"));
-  assert.ok(command.indexOf('EDIT_PERMISSION_REQUIRED') < command.indexOf('return store.command'));
+  // The resolver delegates to the real, separately tested authorization handler.
+  assert.match(source,/import \{ createAuthorizedCommand \} from '\.\/privacy\/authorized-command\.js'/);
+  assert.match(command,/resolver\.define\('command', createAuthorizedCommand\(\{jiraIssue, store,/);
+  assert.match(command,/api\.asUser\(\)\.requestJira\(route`[^`]*mypermissions[^`]*permissions=EDIT_ISSUES`\)/);
+  assert.match(command,/return perms\.ok && Boolean\(\(await perms\.json\(\)\)\.permissions\?\.EDIT_ISSUES\?\.havePermission\)/);
+  const auth=readFileSync(new URL('../src/privacy/authorized-command.js',import.meta.url),'utf8');
+  const authOrder=['AUTH_REQUIRED','await jiraIssue(payload.issueKey)','await hasEditPermission(issue)','EDIT_PERMISSION_REQUIRED','return store.command(issue, payload.command, context.accountId)'];
+  let authPrior=-1;
+  for(const needle of authOrder){const pos=auth.indexOf(needle);assert.ok(pos>authPrior,needle);authPrior=pos;}
   assert.match(store,/requireReviewForUse\(review, issue\)/);
   assert.match(store,/requireReviewForUse\(record.review, issue\)/);
-  const order=['const old = await load(issue)','applyCommand(old.review','requireReviewForUse(value.review, issue)','await io.replaceIfRevision'];
+  for(const mutation of ['applyCommand(old.review','applyMinimalCommand(old.review']) {
+    const order=['const old = await load(issue)',mutation,'requireReviewForUse(value.review, issue)','await io.replaceIfRevision'];
   let prior=-1;
   for(const needle of order){const position=store.indexOf(needle);assert.ok(position>prior,needle);prior=position;}
+  }
   assert.match(store,/storedReviewRow\(loaded.review, issue\)/);
   assert.match(source,/const row = await store.row\(issue\)/);
   assert.doesNotMatch(source,/kvs.set\(/);

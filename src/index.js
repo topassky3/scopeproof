@@ -3,13 +3,16 @@ import api, { route } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
 import { createCesAdapter } from './ces-adapter.js';
 import { createReviewStore } from './review-store.js';
+import { resolveActorMode } from './privacy/actor-mode.js';
+import { createAuthorizedCommand } from './privacy/authorized-command.js';
 
 // Forge's ESM bundler can expose the CommonJS resolver as a namespace object.
 // Unwrap its default export before constructing it (Node/Forge interop).
 const Resolver = ResolverModule.default ?? ResolverModule;
 const resolver = new Resolver();
 const validKey = (key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(key);
-const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:process.env.SCOPEPROOF_PRIVACY_WRITE_MODE==='managed'}));
+const actorMode = resolveActorMode(process.env); // live minimal activation explicitly blocked
+const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:process.env.SCOPEPROOF_PRIVACY_WRITE_MODE==='managed'}), {actorMode});
 
 async function jiraIssue(issueKey) {
   const key = String(issueKey ?? '').trim().toUpperCase();
@@ -27,13 +30,12 @@ resolver.define('getReview', async ({payload}) => {
   return store.getReview(issue);
 });
 
-resolver.define('command', async ({payload,context}) => {
-  if (!context.accountId) throw new Error('AUTH_REQUIRED');
-  const issue = await jiraIssue(payload.issueKey);
-  const perms = await api.asUser().requestJira(route`/rest/api/3/mypermissions?issueKey=${issue.key}&permissions=EDIT_ISSUES`);
-  if (!perms.ok || !(await perms.json()).permissions?.EDIT_ISSUES?.havePermission) throw new Error('EDIT_PERMISSION_REQUIRED');
-  return store.command(issue, payload.command, context.accountId);
-});
+resolver.define('command', createAuthorizedCommand({jiraIssue, store,
+  async hasEditPermission(issue) {
+    const perms = await api.asUser().requestJira(route`/rest/api/3/mypermissions?issueKey=${issue.key}&permissions=EDIT_ISSUES`);
+    return perms.ok && Boolean((await perms.json()).permissions?.EDIT_ISSUES?.havePermission);
+  }
+}));
 
 resolver.define('listReviews', async ({payload}) => {
   const projectKey = String(payload.projectKey ?? '').trim().toUpperCase();
