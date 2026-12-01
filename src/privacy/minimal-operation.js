@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+// Node 24 and secure-context browsers provide cryptographic UUIDs.
+const randomUUID = () => globalThis.crypto.randomUUID();
 import { applyCommand } from '../domain.js';
 import { readReviewForUse } from '../review-read.js';
 import { eventDetail } from '../features/history/history-model.mjs';
@@ -32,7 +33,7 @@ export function assertMinimalOperationActors(review){
 }
 export function applyMinimalCommand(review,command){
  const count=assertMinimalOperationActors(review);
- // Only the server generates this independent random marker; never accept
+ // The trusted execution boundary (or isolated local preview) generates this marker; never accept
  // a caller-supplied actor or derive it from the acting account.
  const marker='operation/'+randomUUID();
  const next=applyCommand(review,command,marker);

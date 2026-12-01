@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, AlertTriangle, CheckCircle2, ArrowRight, X, Download, Save, Inbox } from 'lucide-react';
 import { applyCommand, exampleReview } from '../domain.js';
+import { applyCatalogCommand, assertCatalogReview, createCatalogReview, CATALOG_REQUIREMENTS, CATALOG_EVIDENCE, CATALOG_REJECTION_NOTES } from '../privacy/catalog-candidate.js';
 import { readReviewForUse } from '../review-read.js';
 import { captureEditorContext, editorContextMatches } from './editor-context.mjs';
 import { AppShell, PageHeader } from '../shared/layout/AppShell';
@@ -21,27 +22,36 @@ import { clearLegacySelections } from './review-selection.mjs';
 
 // The local preview is explicitly sample data; the installed Forge app talks to Jira + Forge KVS.
 const preview = import.meta.env.DEV;
-const previewKey = (username?: string) => `scopeproof-preview:${username ?? 'anonymous'}`;
-const projectDemo = (username?: string)=> {
+const previewKey = (username?: string, catalog = false) => catalog ? 'scopeproof-catalog-preview:v1' : `scopeproof-preview:${username ?? 'anonymous'}`;
+const catalogSeed = () => createCatalogReview({id:'142',key:'ACO-142',projectId:'1',projectKey:'ACO'});
+function catalogValid(value: any) { try { return assertCatalogReview(value) === true && value.issueId==='142' && value.issueKey==='ACO-142' && value.projectId==='1' && value.projectKey==='ACO'; } catch { return false; } }
+const projectDemo = (username?: string, catalog = false)=> {
+  if(catalog){
+    try { const raw=localStorage.getItem(previewKey(username,true));return raw===null?catalogSeed():JSON.parse(raw); }
+    catch { return {}; } // Invalid catalog storage is held, not overwritten.
+  }
   try { const raw = localStorage.getItem(previewKey(username)); return raw ? JSON.parse(raw) : exampleReview(); }
   catch { return exampleReview(); }
 };
-export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionError }: {
+export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionError, catalogPreview }: {
   localUsername?: string;
   csrfToken?: string;
   onLogout?: () => void;
   loggingOut?: boolean;
   sessionError?: string;
+  catalogPreview?: boolean;
 } = {}){
+  // Explicit development-only harness opt-in; no production activation.
+  const catalog = preview && catalogPreview === true;
   const [active,setActive]=useState<PageId>('Overview');
-  const sessionReviews = Boolean(localUsername && csrfToken) && active === 'Reviews';
+  const sessionReviews = !catalog && Boolean(localUsername && csrfToken) && active === 'Reviews';
   const issueInputRef = useRef<HTMLInputElement>(null);
   const loadingReviewRef = useRef(false);
   const [initializing,setInitializing] = useState(!preview);
   const [issueKey,setIssueKey]=useState(preview?'ACO-142':'');
   const [inputKey,setInputKey]=useState(preview?'ACO-142':'');
   const [projectKey,setProjectKey]=useState(preview?'ACO':'');
-  const [rawReview,setReview]=useState<any>(preview?projectDemo(localUsername):null);
+  const [rawReview,setReview]=useState<any>(preview?projectDemo(localUsername,catalog):null);
   const [list,setList]=useState<any[]>([]);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -56,7 +66,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   const [note,setNote]=useState('');
   const [mandatory,setMandatory]=useState(true);
   // Never give uninspected records to render helpers, actor lookup or commands.
-  const read = useMemo(() => rawReview === null ? null : readReviewForUse(rawReview), [rawReview]);
+  const read = useMemo(() => rawReview === null ? null : catalog && !catalogValid(rawReview) ? {ok:false,summary:null} : readReviewForUse(rawReview), [rawReview,catalog]);
   const review = read?.ok ? rawReview : null;
   const summary:any = read?.summary ?? null;
   const intelligence = useMemo(() => review && !sessionReviews ? buildReviewIntelligence(review) : null, [review,sessionReviews]);
@@ -75,23 +85,24 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     }catch(e:any){setError(e?.message ?? 'Could not load Jira context');}
     finally {setInitializing(false);}})();
   },[]);
-  useEffect(()=>{if(preview && review)localStorage.setItem(previewKey(localUsername),JSON.stringify(review));},[review,localUsername]);
+  useEffect(()=>{if(preview && review)localStorage.setItem(previewKey(localUsername,catalog),JSON.stringify(review));},[review,localUsername,catalog]);
   // Keep local preview tabs in sync. Storage events fire in other tabs, not the writer.
   useEffect(() => {
     if (!preview) return;
-    const key = previewKey(localUsername);
+    const key = previewKey(localUsername,catalog);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== key) return;
       try {
-        const incoming = event.newValue ? JSON.parse(event.newValue) : exampleReview();
+        const incoming = event.newValue ? JSON.parse(event.newValue) : catalog ? catalogSeed() : exampleReview();
+        if(catalog && (!catalogValid(incoming)||incoming.issueKey!=='ACO-142'||incoming.issueId!=='142'||incoming.projectId!=='1'||incoming.projectKey!=='ACO')) {setReview({});setError('REVIEW_INSPECTION_REQUIRED');return;}
         if (incoming && Number.isInteger(incoming.revision)) {
           setReview((current: any) => !current || incoming.revision > current.revision ? incoming : current);
         }
-      } catch { setError('Preview data changed in another tab but could not be read. Reload this page.'); }
+      } catch { if(catalog)setReview({});setError('Preview data changed in another tab but could not be read. Reload this page.'); }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [localUsername]);
+  }, [localUsername,catalog]);
   useEffect(()=>{ if(preview){setList(review?[{issueKey:review.issueKey,summary:review.summary,status:summary.status,covered:summary.covered,mandatory:summary.mandatory}]:[]);return;}
     if(!projectKey)return;
     (async()=>{try{const {invoke}=await import('@forge/bridge');const rows:any=await invoke('listReviews',{projectKey});setList(rows??[]);}catch{/* Browsing an inaccessible project yields no rows. */}})();
@@ -103,7 +114,9 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     loadingReviewRef.current = true;
     setError('');setNotice('');setModal(null);setBusy(true);
     try{ if(preview){
-        const loaded = projectDemo(localUsername);setIssueKey(clean);setReview(loaded);
+        if(catalog && clean!=='ACO-142') throw new Error('Catalog preview supports only the synthetic issue ACO-142.');
+        const loaded = projectDemo(localUsername,catalog);setIssueKey(clean);setReview(loaded);
+        if(catalog && !catalogValid(loaded)) throw new Error('REVIEW_INSPECTION_REQUIRED');
         if (!readReviewForUse(loaded).ok) {setError('REVIEW_INSPECTION_REQUIRED');return;}
       }
       else {
@@ -131,13 +144,14 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     setBusy(true);setError('');setNotice('');
     try {const command={type,expectedRevision:review.revision,...props};let updated:any;
       if(preview) {
-        const stored = projectDemo(localUsername);
+        const stored = projectDemo(localUsername,catalog);
+        if(catalog && !catalogValid(stored)){setReview(stored);throw new Error('REVIEW_INSPECTION_REQUIRED');}
         if (!readReviewForUse(stored).ok) {setReview(stored);throw new Error('REVIEW_INSPECTION_REQUIRED');}
         if (stored.revision !== review.revision) {
           setReview(stored);
           throw new Error('CONFLICT: Another tab updated this review. Your view has been refreshed; review changes before saving again.');
         }
-        updated=applyCommand(review,command,'local-preview');
+        updated=catalog?applyCatalogCommand(review,command):applyCommand(review,command,'local-preview');
       }
       else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;}
       setReview(updated);
@@ -179,7 +193,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     <AppShell active={active} onNavigate={setActive} projectKey={projectKey} preview={preview}
       sessionUser={localUsername} onLogout={onLogout} loggingOut={loggingOut} sessionError={sessionError}>
       <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON (minimized)</button>}</>} />
-      {!sessionReviews && preview && <div className="preview-banner">Local preview · sample data only. Jira access and Forge persistence become active after deployment.</div>}
+      {!sessionReviews && preview && <div className="preview-banner">{catalog?'Catalog preview · synthetic data only. Jira authorization and Forge persistence are not active.':'Local preview · sample data only. Jira access and Forge persistence become active after deployment.'}</div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
       {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
@@ -193,21 +207,22 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         {active === 'Evidence' && <EvidencePage review={review} summary={summary} openEditor={open} actorNames={actorNames} intelligence={intelligence!}/>}
         {active === 'History' && <HistoryPage review={review} actorNames={actorNames}/>}
         {active === 'Reports' && <ReportsPage review={review} summary={summary} reportDiagnostic={reportDiagnostic!}/>}
-        {active === 'Settings' && <SettingsPage preview={preview}/>}
+        {active === 'Settings' && <SettingsPage preview={preview} catalog={catalog}/>}
         {['Overview','Reviews','Requirements'].includes(active) && <div className="panel approval">
           <div><h2>Review decision</h2><p>{decisionPresentation ? decisionPresentation.message : summary.mandatory === 0 ? 'Add at least one mandatory requirement before approval.' : summary.status === 'revalidation' ? 'A previous approval requires revalidation.' : summary.blockers.length ? `${summary.blockers.length} mandatory requirements still need valid evidence.` : summary.status === 'approved' ? 'This review is approved for the current evidence snapshot.' : 'All mandatory requirements have current passing evidence. An explicit approval is still required.'}</p></div>
           <div className="inline-actions"><button type="button" disabled={busy || decisionInspectionRequired} onClick={() => open('reject')}>Reject with reason</button>
-            <button type="button" className="primary" disabled={busy || summary.mandatory === 0 || summary.blockers.length > 0 || summary.status === 'approved' || decisionInspectionRequired} onClick={() => change('approve',{note:'Verified current evidence'})}><CheckCircle2 size={16}/> Approve review</button>
+            <button type="button" className="primary" disabled={busy || summary.mandatory === 0 || summary.blockers.length > 0 || summary.status === 'approved' || decisionInspectionRequired} onClick={() => change('approve',{note:catalog?'Current evidence reviewed':'Verified current evidence'})}><CheckCircle2 size={16}/> Approve review</button>
           </div>
         </div>}
       </>}
     </AppShell>
     {modal&&review&&<div className="overlay" role="presentation"><form className="modal" onSubmit={submit} aria-label="Scopeproof editor"><div className="modal-head"><h2>{modal==='requirement'?'Add requirement':modal==='version'?'Publish new version':modal==='evidence'?'Add evidence':'Reject review'}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={()=>setModal(null)}><X size={20}/></button></div>
       {editorContext && <div className="panel" style={{padding:12,marginBottom:12,overflowWrap:'anywhere'}}><p className="muted">Issue: {editorContext.issueKey} · Revision {editorContext.revision}</p>{editorContext.target && <><strong>Target: {editorContext.target.id} v{editorContext.target.version}</strong><p>{editorContext.target.title}</p></>}</div>}
-      {modal!=='reject'&&<label className="field">{modal==='evidence'?'Evidence title':'Requirement description'}<input autoFocus required minLength={modal==='evidence'?3:5} maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder={modal==='version'?'Describe the new requirement...':'Enter a clear, verifiable description'}/></label>}
+      {modal!=='reject'&&<label className="field">{modal==='evidence'?'Evidence title':'Requirement description'}{catalog?<select autoFocus required value={title} onChange={e=>setTitle(e.target.value)}><option value="">Select a catalog item</option>{(modal==='evidence'?CATALOG_EVIDENCE:CATALOG_REQUIREMENTS).filter(item=>modal!=='version'||item!==editorContext?.target?.title).map(item=><option key={item} value={item}>{item}</option>)}</select>:<input autoFocus required minLength={modal==='evidence'?3:5} maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder={modal==='version'?'Describe the new requirement...':'Enter a clear, verifiable description'}/>}</label>}
       {modal==='requirement'&&<label className="check"><input type="checkbox" checked={mandatory} onChange={e=>setMandatory(e.target.checked)}/>Mandatory requirement</label>}
-      {modal==='evidence'&&<><label className="field">Test result<select value={result} onChange={e=>setResult(e.target.value)}><option value="passed">Passed</option><option value="failed">Failed</option></select></label><label className="field">Evidence HTTPS URL (optional)<input type="url" value={link} onChange={e=>setLink(e.target.value)} placeholder="https://..."/></label></>}
-      {modal==='reject'&&<label className="field">Rejection reason<textarea autoFocus required minLength={5} maxLength={500} value={note} onChange={e=>setNote(e.target.value)} /></label>}
+      {modal==='evidence'&&<><label className="field">Test result<select value={result} onChange={e=>setResult(e.target.value)}><option value="passed">Passed</option><option value="failed">Failed</option></select></label>{!catalog&&<label className="field">Evidence HTTPS URL (optional)<input type="url" value={link} onChange={e=>setLink(e.target.value)} placeholder="https://..."/></label>}</>}
+      {modal==='reject'&&<label className="field">Rejection reason{catalog?<select autoFocus required value={note} onChange={e=>setNote(e.target.value)}><option value="">Select a rejection reason</option>{CATALOG_REJECTION_NOTES.map(item=><option key={item} value={item}>{item}</option>)}</select>:<textarea autoFocus required minLength={5} maxLength={500} value={note} onChange={e=>setNote(e.target.value)} />}</label>}
+      {catalog&&<p className="muted">Structured entries only. No user identity, custom notes or evidence URLs are recorded in this local catalog preview.</p>}
       {modal==='version'&&<div className="warning"><AlertTriangle size={18}/> Publishing a new version can require revalidation of an existing approval.</div>}
       {error&&<div className="error">{error}</div>}
       <div className="footer-actions"><button type="button" onClick={()=>setModal(null)}>Cancel</button><button type="submit" className="primary" disabled={busy}><Save size={16}/> Save</button></div>
