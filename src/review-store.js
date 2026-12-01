@@ -4,6 +4,7 @@ import { blankReview, applyCommand } from './domain.js';
 import { requireReviewForUse, storedReviewRow } from './review-read.js';
 import { sameRecordValue } from './shared/record-equality.js';
 import { applyMinimalCommand,assertMinimalOperationActors } from './privacy/minimal-operation.js';
+import { assertMinimalWrapperSchema } from './privacy/minimal-schema.js';
 export const MAX_REVIEW_BYTES = 220 * 1024;
 const absent = value => value === undefined || value === null;
 const key = issue => `review:${issue.id}`;
@@ -28,6 +29,7 @@ export function createReviewStore(io,{minimalActors=false}={}) {
     const legacy = minimalActors ? await io.legacyGet(key(issue)) : undefined;
     if(minimalActors&&!absent(legacy))throw Error('REVIEW_INSPECTION_REQUIRED');
     if (!absent(record)) {
+      if(minimalActors)try{assertMinimalWrapperSchema(record);}catch{throw Error('REVIEW_INSPECTION_REQUIRED');}
       const derived=checked(record,issue);
       validateMinimal(record.review);
       return { record, review: record.review, derived, exists: true };

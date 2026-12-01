@@ -185,3 +185,15 @@ test('Minimal resolver: candidate Forge entry registers only three handlers and 
   assert.ok(!readFileSync(new URL('../manifest.yml',import.meta.url),'utf8').includes('minimal-entry'));
  }finally{delete globalThis[name];}
 });
+
+test('Minimal store: unknown wrapper or nested metadata is held on reads and writes, not erased',async()=>{
+ for(const target of [record=>record,record=>record.review,record=>record.review.events[0]]){
+  const {m,s}=minimalSetup();await s.command(issue(1),cmd(0));
+  target(m.data.get('review:1')).unexpectedAccount='synthetic:unknown';
+  const before=structuredClone(m.data.get('review:1'));
+  await assert.rejects(s.getReview(issue(1)),/REVIEW_INSPECTION_REQUIRED/);
+  await assert.rejects(s.command(issue(1),cmd(1)),/REVIEW_INSPECTION_REQUIRED/);
+  assert.equal((await s.row(issue(1))).status,'inspection-required');
+  assert.deepEqual(m.data.get('review:1'),before);assert.equal(m.writes.length,1);
+ }
+});

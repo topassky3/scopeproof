@@ -73,3 +73,22 @@ test('Minimal operation: domain authorization semantics still require current ev
  assert.throws(()=>applyMinimalCommand(r,{type:'approve',expectedRevision:0}),/CONFLICT/);
  assert.deepEqual(r,before);
 });
+
+test('Minimal schema: unknown fields at every stored record level are held without mutation',()=>{
+ const targets=[r=>r,r=>r.requirements[0],r=>r.requirements[0].versions[0],r=>r.evidence[0],r=>r.approvals[0],r=>r.approvals[0].snapshot[0],r=>r.events[0]];
+ for(const target of targets){
+  const r=approved();target(r).hiddenPersonalData='synthetic:unexpected';
+  const before=structuredClone(r);
+  assert.throws(()=>assertMinimalOperationActors(r),/MINIMAL_SCHEMA_INVALID/);
+  assert.throws(()=>cmd(r,'reject',{note:'Reason here'}),/MINIMAL_SCHEMA_INVALID/);
+  assert.deepEqual(r,before);
+ }
+});
+test('Minimal schema: permitted text is retained, not claimed anonymous or silently redacted',()=>{
+ let r=cmd(fresh(),'addRequirement',{title:'Synthetic text user@example.invalid'});
+ r=cmd(r,'addEvidence',{requirementId:'RQ-01',title:'Synthetic evidence',result:'passed',url:'https://example.invalid/test?ref=synthetic'});
+ r=cmd(r,'approve',{note:'Synthetic note'});
+ assert.equal(assertMinimalOperationActors(r),3);
+ assert.equal(r.requirements[0].title,'Synthetic text user@example.invalid');
+ assert.equal(r.evidence[0].url,'https://example.invalid/test?ref=synthetic');
+});

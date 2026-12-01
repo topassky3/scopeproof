@@ -3,6 +3,7 @@ import { applyCommand } from '../domain.js';
 import { readReviewForUse } from '../review-read.js';
 import { eventDetail } from '../features/history/history-model.mjs';
 import { isOperationMarker } from '../shared/actors/operation-marker.mjs';
+import { assertMinimalReviewSchema } from './minimal-schema.js';
 
 // Isolated prospective experiment. No resolver, storage or network caller.
 // Authentication/authorization remains a separate trusted server boundary.
@@ -10,6 +11,8 @@ import { isOperationMarker } from '../shared/actors/operation-marker.mjs';
 // Only structured actor fields are classified here, not text/metadata.
 export function assertMinimalOperationActors(review){
  if(!readReviewForUse(review).ok)throw Error('MINIMAL_REVIEW_INVALID');
+ // Reject unknown fields at every persisted record level, never strip them.
+ assertMinimalReviewSchema(review);
  const groups=new Map();
  const add=(item,kind)=>{
   if(!isOperationMarker(item.actor)||typeof item.createdAt!=='string'||!Number.isFinite(Date.parse(item.createdAt)))throw Error('MINIMAL_ACTOR_BASELINE_REQUIRED');
