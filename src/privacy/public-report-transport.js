@@ -1,7 +1,8 @@
 import { isAccountId } from './review-data.js';
 import { reportInventory } from './cycle.js';
 
-export const DEFAULT_CYCLE_MS=7*24*60*60*1000;
+import { interpretCycleHeader } from './report-timing.js';
+export { DEFAULT_CYCLE_MS } from './report-timing.js';
 export const MAX_REPORT_BATCH=90;
 const unknown=reason=>({kind:'unknown',reason});
 function canonicalBatch(rows){
@@ -25,13 +26,8 @@ function readHeader(response,name){
   return {kind:'present',value};
  }catch{return {kind:'unreadable'};}
 }
-function cycleInfo(response,trustAbsentCycle){
- const h=readHeader(response,'Cycle-Period');
- // Official documentation states the default but not the override unit.
- // Do not infer numeric seconds, days or ISO duration from the raw header.
- // Header visibility is an explicit deployment authority, not a default.
- if(h.kind==='absent'&&trustAbsentCycle===true)return {cycleMs:DEFAULT_CYCLE_MS,cycleSource:'documented-default'};
- return {cycleMs:null,cycleSource:h.kind==='absent'?'absence-unverified':h.kind==='present'?'override-unverified':h.kind};
+function cycleInfo(response,trustAbsentCycle,trustPresentCycleDays){
+ return interpretCycleHeader(readHeader(response,'Cycle-Period'),{trustAbsentCycle,trustPresentCycleDays});
 }
 function retryMs(response){
  const h=readHeader(response,'Retry-After');
@@ -43,7 +39,7 @@ function retryMs(response){
 // scheduler wiring or activation. Caller must own durable claim and authority.
 // A successful response with cycleMs:null retains validated actions; the
 // scheduler persists them together with a durable reporting hold.
-export function createPublicReportTransport({request,trustAbsentCycle=false}={}){
+export function createPublicReportTransport({request,trustAbsentCycle=false,trustPresentCycleDays=false}={}){
  if(typeof request!=='function')throw Error('PRIVACY_TRANSPORT_REQUIRED');
  return async rows=>{
   const batch=canonicalBatch(rows);
@@ -64,14 +60,14 @@ export function createPublicReportTransport({request,trustAbsentCycle=false}={})
     actions=await reportInventory(batch,async()=>body.accounts);
    }
   }catch{return unknown('invalid-actions');}
-  return {kind:'success',actions,...cycleInfo(response,trustAbsentCycle)};
+  return {kind:'success',actions,...cycleInfo(response,trustAbsentCycle,trustPresentCycleDays)};
  };
 }
 // Use only public SDK methods, with precisely the Cloud-validated safe route.
 // Inject SDK for testability. This factory is not imported by a live handler.
-export function createForgePublicReportTransport({asApp,route,trustAbsentCycle=false}={}){
+export function createForgePublicReportTransport({asApp,route,trustAbsentCycle=false,trustPresentCycleDays=false}={}){
  if(typeof asApp!=='function'||typeof route!=='function')throw Error('PRIVACY_TRANSPORT_SDK_REQUIRED');
- return createPublicReportTransport({trustAbsentCycle,request:accounts=>asApp().requestAtlassian(route`/app/report-accounts`,{
+ return createPublicReportTransport({trustAbsentCycle,trustPresentCycleDays,request:accounts=>asApp().requestAtlassian(route`/app/report-accounts`,{
   method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({accounts})
  })});
 }
