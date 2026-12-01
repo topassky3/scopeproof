@@ -1,0 +1,9 @@
+# I05B.2 — Acting-user resolver candidate
+
+Baseline 5fa4a4ed7e936a12827ecb7db06d1419f786801f: 437/437 local after clean npm ci, build 10.16s, audit zero reported vulnerabilities, authenticated lint clean. CI 46666915651 success. Dependency diff limited to package.json and package-lock.json.
+
+Separate candidate Forge entry registers the existing three resolver names using the minimal store. Every call requires trusted runtime context.accountId; only api.asUser is used. Read requires exact Jira issue response; command additionally requires issue-specific EDIT_ISSUES with explicit boolean true; list requires matching project and independently authorized issue reads. No identity forwarded to persistence. Strict canonical response rejects aliases or moved issue mismatch; this is a deliberate fail-closed limitation. Legacy reviews remain held, not rewritten. No new permission scope. Eight simulated tests expected 445 total. Tests exercise the candidate entry and actual store with mocked Jira and KVS, including editor/viewer contexts; not proof of real two-account Cloud authorization.
+
+Official documentation checked Dec 1: https://developer.atlassian.com/platform/forge/apis-reference/fetch-api-product.requestjira/ and https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-permissions/. A project-level permission is insufficient.
+
+Manifest and existing live resolver unchanged; no activation, deployment, migration, or public sharing. Candidate is not a release. Remaining: browser account key and attribution UX, classification and handling of free text/metadata/exports/old stores/rights, installation cutover/no old writers, real Cloud test and distribution gates. Preserve nominal attribution in existing releases. Owner acceptance of prospective attribution loss required before live activation. Target Dec 3 conditional; do not bypass gates.
