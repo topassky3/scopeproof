@@ -66,6 +66,7 @@ export function SettingsPage({ preview }: { preview: boolean }) {
         ['Data source', preview ? 'Local preview' : 'Forge CES + legacy KVS + Jira'],
         ['Review storage', preview ? 'Browser local storage' : 'Forge CES (legacy KVS read-only)'],
         ['Export formats', 'JSON / PDF'],
+        ['Project review selection', preview ? 'Preview behavior unchanged' : 'In memory only; select again after reload'],
       ]}/>
       <p>Exports reflect the loaded review. JSON includes raw records and internal identifiers. PDF omits structured internal identifiers and evidence URLs, but free text may contain sensitive information.</p>
       <p className="muted">Share exports only with authorized recipients.</p>

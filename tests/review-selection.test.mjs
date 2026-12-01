@@ -1,51 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {selectionScope,matchesProject,readSelection,rememberSelection,forgetSelection} from '../src/app/review-selection.mjs';
-const context = {moduleKey:'scopeproof-project',cloudId:'site-a',accountId:'user-a',environmentId:'env-a',extension:{project:{id:'10001',key:'ACD'}}};
-const review = {issueKey:'ACD-1',projectId:'10001',projectKey:'ACD',summary:'Never cached',events:[{description:'Never cached'}]};
-function memory(){const map=new Map();return {map,provider:()=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)})};}
-
-test('Project page remembers only a confirmed issue key and restores it on reload',()=>{
- const {map,provider}=memory(),scope=selectionScope(context);
- assert.ok(scope);assert.equal(readSelection(scope,provider),null);
- assert.equal(rememberSelection(scope,review,provider),true);
- assert.deepEqual([...map.values()],['ACD-1']);
- assert.equal(readSelection(selectionScope(structuredClone(context)),provider),'ACD-1');
+import {clearLegacySelections} from '../src/app/review-selection.mjs';
+const prefix='scopeproof:selected-review:v1:';
+const app=()=>readFileSync(new URL('../src/app/App.tsx',import.meta.url),'utf8');
+function memory(entries=[]){
+ const map=new Map(entries);
+ const target={get length(){return map.size;},key:i=>[...map.keys()][i]??null,
+  removeItem:k=>map.delete(k),
+  getItem(){throw Error('MUST_NOT_READ_VALUE');},setItem(){throw Error('MUST_NOT_WRITE');}};
+ return {map,provider:()=>target,target};
+}
+test('Browser minimization: clears only legacy selection keys without reading or writing values',()=>{
+ const {map,provider}=memory([[prefix+'site-a-user-a','ACD-1'],['other-app','keep'],[prefix+'site-b-user-b','QA-1'],['scopeproof-preview:demo','keep'],['scopeproof:selected-review:v2:other','keep']]);
+ assert.deepEqual(clearLegacySelections(provider),{removed:2,complete:true});
+ assert.deepEqual([...map],[['other-app','keep'],['scopeproof-preview:demo','keep'],['scopeproof:selected-review:v2:other','keep']]);
 });
-test('Different account, cloud, environment and project never share selection',()=>{
- const {provider}=memory(),scope=selectionScope(context);
- rememberSelection(scope,review,provider);
- for(const changed of [{...context,accountId:'user-b'},{...context,cloudId:'site-b'},{...context,environmentId:'env-b'},{...context,extension:{project:{id:'10002',key:'ACD'}}}]) {
-   assert.equal(readSelection(selectionScope(changed),provider),null);
- }
+test('Browser minimization: adjacent preferences are not skipped and repeat cleanup is inert',()=>{
+ const {map,provider}=memory(Array.from({length:8},(_,i)=>[prefix+i,'ACD-1']));
+ assert.deepEqual(clearLegacySelections(provider),{removed:8,complete:true});
+ assert.equal(map.size,0);assert.deepEqual(clearLegacySelections(provider),{removed:0,complete:true});
 });
-test('Missing identity and explicit issue panel never restore project preference',()=>{
- assert.equal(selectionScope({...context,accountId:undefined}),null);
- assert.equal(selectionScope({...context,moduleKey:'scopeproof-issue'}),null);
- assert.equal(selectionScope({...context,extension:{...context.extension,issue:{key:'ACD-2'}}}),null);
+test('Browser minimization: blocked storage does not prevent normal access',()=>{
+ assert.deepEqual(clearLegacySelections(()=>{throw Error('SecurityError');}),{removed:0,complete:false});
 });
-test('Invalid keys and mismatched project response cannot be restored or remembered',()=>{
- const {map,provider}=memory(),scope=selectionScope(context);
- for(const key of ['OTHER-1','ACD-0','ACD-1/path','ACD-1-extra','ACD-01']){
-   map.set(scope.key,key);assert.equal(readSelection(scope,provider),null);
-   assert.equal(rememberSelection(scope,{...review,issueKey:key},provider),false);
- }
- assert.equal(matchesProject(scope,{...review,projectId:'999'}),false);
- assert.equal(rememberSelection(scope,{...review,projectKey:'OTHER'},provider),false);
- forgetSelection(scope,provider);assert.equal(readSelection(scope,provider),null);
+test('Browser minimization: partial removal is reported without leaking key names or stopping other removals',()=>{
+ const {map,target,provider}=memory([[prefix+'a','ACD-1'],[prefix+'b','ACD-2'],['other','keep']]);
+ const remove=target.removeItem;target.removeItem=k=>{if(k===prefix+'a')throw Error('sensitive');remove(k);};
+ assert.deepEqual(clearLegacySelections(provider),{removed:1,complete:false});
+ assert.deepEqual([...map.keys()],[prefix+'a','other']);
 });
-test('Blocked browser storage does not prevent normal review access',()=>{
- const blocked=()=>{throw new Error('SecurityError')},scope=selectionScope(context);
- assert.equal(readSelection(scope,blocked),null);
- assert.equal(rememberSelection(scope,review,blocked),false);
- assert.doesNotThrow(()=>forgetSelection(scope,blocked));
+test('Browser minimization: enumeration failure leaves data untouched and does not claim completion',()=>{
+ const {map,target,provider}=memory([[prefix+'a','ACD-1'],[prefix+'b','ACD-2']]);
+ const key=target.key;target.key=i=>{if(i===1)throw Error('blocked');return key(i);};
+ assert.deepEqual(clearLegacySelections(provider),{removed:0,complete:false});assert.equal(map.size,2);
 });
-test('Restoration is read-only and uses existing authorized resolver, not a cached review',()=>{
- const app=readFileSync(new URL('../src/app/App.tsx',import.meta.url),'utf8');
- assert.match(app,/if\(remembered\) await fetchReview\(remembered, true\)/);
- assert.match(app,/invoke\('getReview',\{issueKey:clean\}\)/);
- assert.match(app,/restoring && !matchesProject\(scope,loaded\)/);
- assert.match(app,/forgetSelection\(selectionRef.current/);
- assert.match(app,/disabled=\{busy \|\| initializing\}/);
+test('Browser minimization: actual Forge UI never restores or persists a project preference',()=>{
+ const source=app();
+ assert.match(source,/if \(preview\) return;\s*\/\/ Best-effort cleanup[\s\S]*?clearLegacySelections\(\(\) => window\.sessionStorage\)/);
+ assert.equal((source.match(/window\.sessionStorage/g)||[]).length,1);
+ assert.doesNotMatch(source,/selectionScope|selectionRef|readSelection|rememberSelection|forgetSelection|\.accountId/);
+ assert.match(source,/if\(issue\) \{ await fetchReview\(issue\); \}/);
+ assert.match(source,/invoke\('getReview',\{issueKey:clean\}\)/);
+ assert.match(source,/setIssueKey\(loaded\.issueKey\);setInputKey\(loaded\.issueKey\);setReview\(loaded\)/);
+ assert.match(source,/disabled=\{busy \|\| initializing\}/);
+});
+test('Browser minimization: preview persistence and standalone behavior remain separate',()=>{
+ const source=app();
+ assert.match(source,/if\(preview && review\)localStorage\.setItem\(previewKey\(localUsername\)/);
+ assert.match(source,/sessionReviews \? <LocalReviewsPage csrfToken=\{csrfToken!\}/);
+});
+test('Browser minimization: settings accurately disclose loss of automatic restoration',()=>{
+ const source=readFileSync(new URL('../src/features/settings/SettingsPage.tsx',import.meta.url),'utf8');
+ assert.match(source,/In memory only; select again after reload/);
 });
