@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { blankReview, applyCommand } from './domain.js';
 import { requireReviewForUse, storedReviewRow } from './review-read.js';
 import { sameRecordValue } from './shared/record-equality.js';
+import { applyMinimalCommand,assertMinimalOperationActors } from './privacy/minimal-operation.js';
 export const MAX_REVIEW_BYTES = 220 * 1024;
 const absent = value => value === undefined || value === null;
 const key = issue => `review:${issue.id}`;
@@ -15,15 +16,26 @@ function checked(record, issue) {
   }
   return requireReviewForUse(record.review, issue);
 }
-export function createReviewStore(io) {
+export function createReviewStore(io,{minimalActors=false}={}) {
+  // Only the isolated candidate factory opts in. No environment flag or
+  // request payload selects this mode; legacy and live resolver remain unchanged.
+  function validateMinimal(review){
+    if(minimalActors)try{assertMinimalOperationActors(review);}catch{throw Error('REVIEW_INSPECTION_REQUIRED');}
+  }
   async function load(issue) {
     const record = await io.get(key(issue));
+    // In minimal mode, even an authoritative CES row cannot mask a legacy copy.
+    const legacy = minimalActors ? await io.legacyGet(key(issue)) : undefined;
+    if(minimalActors&&!absent(legacy))throw Error('REVIEW_INSPECTION_REQUIRED');
     if (!absent(record)) {
-      return { record, review: record.review, derived: checked(record, issue), exists: true };
+      const derived=checked(record,issue);
+      validateMinimal(record.review);
+      return { record, review: record.review, derived, exists: true };
     }
-    const legacy = await io.legacyGet(key(issue));
-    const review = absent(legacy) ? blankReview(issue) : legacy;
-    return { record: null, review, derived: requireReviewForUse(review, issue), exists: !absent(legacy) };
+    const legacyReview = minimalActors ? legacy : await io.legacyGet(key(issue));
+    const review = absent(legacyReview) ? blankReview(issue) : legacyReview;
+    validateMinimal(review);
+    return { record: null, review, derived: requireReviewForUse(review, issue), exists: !absent(legacyReview) };
   }
   async function getReview(issue) {
     const { review, derived } = await load(issue);
@@ -31,11 +43,12 @@ export function createReviewStore(io) {
   }
   async function command(issue, command, actor) {
     const old = await load(issue);
-    const updated = applyCommand(old.review, command, actor);
+    const updated = minimalActors ? applyMinimalCommand(old.review, command) : applyCommand(old.review, command, actor);
     // Compare canonical JSON values: storage uses JSON serialization.
     const value = JSON.parse(JSON.stringify({projectId:String(issue.projectId), issueKey:issue.key,
       revision:String(updated.revision), token:randomUUID(), review:updated}));
     const derived = requireReviewForUse(value.review, issue);
+    validateMinimal(value.review);
     if (Buffer.byteLength(JSON.stringify(value),'utf8') > MAX_REVIEW_BYTES) throw Error('REVIEW_STORAGE_BUDGET_EXCEEDED');
     try {
       if (old.record) await io.replaceIfRevision(key(issue), old.record.revision, value, old.record.token);
