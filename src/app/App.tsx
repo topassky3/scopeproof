@@ -27,7 +27,7 @@ const catalogSeed = () => createCatalogReview({id:'142',key:'ACO-142',projectId:
 function catalogValid(value: any) { try { return assertCatalogReview(value) === true && value.issueId==='142' && value.issueKey==='ACO-142' && value.projectId==='1' && value.projectKey==='ACO'; } catch { return false; } }
 const projectDemo = (username?: string, catalog = false)=> {
   if(catalog){
-    try { const raw=localStorage.getItem(previewKey(username,true));return raw===null?catalogSeed():JSON.parse(raw); }
+    try { const raw=localStorage.getItem(previewKey(username,true));return raw===null?catalogSeed():(JSON.parse(raw) ?? {}); }
     catch { return {}; } // Invalid catalog storage is held, not overwritten.
   }
   try { const raw = localStorage.getItem(previewKey(username)); return raw ? JSON.parse(raw) : exampleReview(); }
@@ -151,7 +151,8 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
           setReview(stored);
           throw new Error('CONFLICT: Another tab updated this review. Your view has been refreshed; review changes before saving again.');
         }
-        updated=catalog?applyCatalogCommand(review,command):applyCommand(review,command,'local-preview');
+        if(catalog) updated=applyCatalogCommand(review,command);
+        else updated=applyCommand(review,command,'local-preview');
       }
       else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;}
       setReview(updated);
@@ -218,10 +219,10 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     </AppShell>
     {modal&&review&&<div className="overlay" role="presentation"><form className="modal" onSubmit={submit} aria-label="Scopeproof editor"><div className="modal-head"><h2>{modal==='requirement'?'Add requirement':modal==='version'?'Publish new version':modal==='evidence'?'Add evidence':'Reject review'}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={()=>setModal(null)}><X size={20}/></button></div>
       {editorContext && <div className="panel" style={{padding:12,marginBottom:12,overflowWrap:'anywhere'}}><p className="muted">Issue: {editorContext.issueKey} · Revision {editorContext.revision}</p>{editorContext.target && <><strong>Target: {editorContext.target.id} v{editorContext.target.version}</strong><p>{editorContext.target.title}</p></>}</div>}
-      {modal!=='reject'&&<label className="field">{modal==='evidence'?'Evidence title':'Requirement description'}{catalog?<select autoFocus required value={title} onChange={e=>setTitle(e.target.value)}><option value="">Select a catalog item</option>{(modal==='evidence'?CATALOG_EVIDENCE:CATALOG_REQUIREMENTS).filter(item=>modal!=='version'||item!==editorContext?.target?.title).map(item=><option key={item} value={item}>{item}</option>)}</select>:<input autoFocus required minLength={modal==='evidence'?3:5} maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder={modal==='version'?'Describe the new requirement...':'Enter a clear, verifiable description'}/>}</label>}
+      {modal!=='reject'&&<label className="field">{modal==='evidence'?'Evidence title':'Requirement description'}{catalog?<select aria-label={modal==='evidence'?'Evidence title':'Requirement description'} autoFocus required value={title} onChange={e=>setTitle(e.target.value)}><option value="">Select a catalog item</option>{(modal==='evidence'?CATALOG_EVIDENCE:CATALOG_REQUIREMENTS).filter(item=>modal!=='version'||item!==editorContext?.target?.title).map(item=><option key={item} value={item}>{item}</option>)}</select>:<input autoFocus required minLength={modal==='evidence'?3:5} maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} placeholder={modal==='version'?'Describe the new requirement...':'Enter a clear, verifiable description'}/>}</label>}
       {modal==='requirement'&&<label className="check"><input type="checkbox" checked={mandatory} onChange={e=>setMandatory(e.target.checked)}/>Mandatory requirement</label>}
       {modal==='evidence'&&<><label className="field">Test result<select value={result} onChange={e=>setResult(e.target.value)}><option value="passed">Passed</option><option value="failed">Failed</option></select></label>{!catalog&&<label className="field">Evidence HTTPS URL (optional)<input type="url" value={link} onChange={e=>setLink(e.target.value)} placeholder="https://..."/></label>}</>}
-      {modal==='reject'&&<label className="field">Rejection reason{catalog?<select autoFocus required value={note} onChange={e=>setNote(e.target.value)}><option value="">Select a rejection reason</option>{CATALOG_REJECTION_NOTES.map(item=><option key={item} value={item}>{item}</option>)}</select>:<textarea autoFocus required minLength={5} maxLength={500} value={note} onChange={e=>setNote(e.target.value)} />}</label>}
+      {modal==='reject'&&<label className="field">Rejection reason{catalog?<select aria-label="Rejection reason" autoFocus required value={note} onChange={e=>setNote(e.target.value)}><option value="">Select a rejection reason</option>{CATALOG_REJECTION_NOTES.map(item=><option key={item} value={item}>{item}</option>)}</select>:<textarea autoFocus required minLength={5} maxLength={500} value={note} onChange={e=>setNote(e.target.value)} />}</label>}
       {catalog&&<p className="muted">Structured entries only. No user identity, custom notes or evidence URLs are recorded in this local catalog preview.</p>}
       {modal==='version'&&<div className="warning"><AlertTriangle size={18}/> Publishing a new version can require revalidation of an existing approval.</div>}
       {error&&<div className="error">{error}</div>}
