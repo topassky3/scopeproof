@@ -13,7 +13,7 @@ function PolicyRows({ rows }: { rows: readonly Policy[] }) {
 
 export function SettingsPage({ preview, catalog = false }: { preview: boolean; catalog?: boolean }) {
   return <div className="settings-page">
-    {catalog && <Panel title="Catalog preview policy"><p>Structured requirements, evidence categories and decisions only. No nominal attribution, copied Jira summary, arbitrary notes or evidence URLs. Synthetic local data; Jira authorization and Forge storage are not active. This is not an anonymization or compliance guarantee.</p></Panel>}
+    {catalog && <Panel title={preview?"Catalog preview policy":"Catalog staging QA policy"}><p>Structured requirements, evidence categories and decisions only. No nominal attribution, copied Jira summary, arbitrary notes or evidence URLs. {preview?'Synthetic local data; Jira authorization and Forge storage are not active.':'Single synthetic issue in Staging; server-gated Jira authorization and Forge storage. Not a public release.'} This is not an anonymization or compliance guarantee.</p></Panel>}
     <Panel title="Review policy" aside={<span>Read-only</span>}>
       <p className="muted">These are current application rules, not editable preferences.</p>
       <PolicyRows rows={[
@@ -28,7 +28,7 @@ export function SettingsPage({ preview, catalog = false }: { preview: boolean; c
       <PolicyRows rows={[
         ['Evidence scope', 'Current requirement version'],
         ['Coverage source', 'Latest evidence for that version'],
-        ['Evidence URL', catalog ? 'Disabled in catalog preview' : 'Optional; HTTPS prefix if supplied'],
+        ['Evidence URL', catalog ? 'Disabled in catalog candidate' : 'Optional; HTTPS prefix if supplied'],
         ['Historical records', 'Retained'],
       ]}/>
       <p className="muted">A recorded result is not an independently verified test. Earlier evidence remains historical when a new version is published.</p>

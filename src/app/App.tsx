@@ -24,7 +24,7 @@ import { clearLegacySelections } from './review-selection.mjs';
 const preview = import.meta.env.DEV;
 const previewKey = (username?: string, catalog = false) => catalog ? 'scopeproof-catalog-preview:v1' : `scopeproof-preview:${username ?? 'anonymous'}`;
 const catalogSeed = () => createCatalogReview({id:'142',key:'ACO-142',projectId:'1',projectKey:'ACO'});
-function catalogValid(value: any) { try { return assertCatalogReview(value) === true && value.issueId==='142' && value.issueKey==='ACO-142' && value.projectId==='1' && value.projectKey==='ACO'; } catch { return false; } }
+function catalogValid(value: any, localOnly=true) { try { return assertCatalogReview(value) === true && (!localOnly || value.issueId==='142' && value.issueKey==='ACO-142' && value.projectId==='1' && value.projectKey==='ACO'); } catch { return false; } }
 const projectDemo = (username?: string, catalog = false)=> {
   if(catalog){
     try { const raw=localStorage.getItem(previewKey(username,true));return raw===null?catalogSeed():(JSON.parse(raw) ?? {}); }
@@ -42,7 +42,9 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   catalogPreview?: boolean;
 } = {}){
   // Explicit development-only harness opt-in; no production activation.
-  const catalog = preview && catalogPreview === true;
+  const [hostedCatalog,setHostedCatalog]=useState(false);
+  const [catalogWritesEnabled,setCatalogWritesEnabled]=useState(false);
+  const catalog = preview ? catalogPreview === true : hostedCatalog;
   const [active,setActive]=useState<PageId>('Overview');
   const sessionReviews = !catalog && Boolean(localUsername && csrfToken) && active === 'Reviews';
   const issueInputRef = useRef<HTMLInputElement>(null);
@@ -66,7 +68,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   const [note,setNote]=useState('');
   const [mandatory,setMandatory]=useState(true);
   // Never give uninspected records to render helpers, actor lookup or commands.
-  const read = useMemo(() => rawReview === null ? null : catalog && !catalogValid(rawReview) ? {ok:false,summary:null} : readReviewForUse(rawReview), [rawReview,catalog]);
+  const read = useMemo(() => rawReview === null ? null : catalog && !catalogValid(rawReview,preview) ? {ok:false,summary:null} : readReviewForUse(rawReview), [rawReview,catalog]);
   const review = read?.ok ? rawReview : null;
   const summary:any = read?.summary ?? null;
   const intelligence = useMemo(() => review && !sessionReviews ? buildReviewIntelligence(review) : null, [review,sessionReviews]);
@@ -125,7 +127,9 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         const data:any=await invoke('getReview',{issueKey:clean});
         const loaded=data?.review;
         if(!loaded || typeof loaded.issueKey !== 'string') throw new Error('Invalid review response');
-        if(!readReviewForUse(loaded).ok) throw new Error('REVIEW_INSPECTION_REQUIRED');
+        const catalogResponse=data?.catalogMode==='staging-qa';
+        if(!readReviewForUse(loaded).ok || (catalogResponse&&!catalogValid(loaded,false))) throw new Error('REVIEW_INSPECTION_REQUIRED');
+        setHostedCatalog(catalogResponse);setCatalogWritesEnabled(catalogResponse&&data.catalogWritesEnabled===true);
         setIssueKey(loaded.issueKey);setInputKey(loaded.issueKey);setReview(loaded);
       }
       setNotice('Review loaded.');
@@ -137,6 +141,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   }
   async function change(type:string,props:Record<string,any>={}){
     if(!review)return false;
+    if(!preview&&hostedCatalog&&!catalogWritesEnabled){setError('CATALOG_QA_WRITES_CLOSED');return false;}
     if (!readReviewForUse(review).ok) {setError('REVIEW_INSPECTION_REQUIRED');return false;}
     if ((type === 'approve' || type === 'reject') && buildReviewIntelligence(review).kind === 'unavailable') {
       setError('Inspect inconsistent records before recording another decision.'); return false;
@@ -154,7 +159,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         if(catalog) updated=applyCatalogCommand(review,command);
         else updated=applyCommand(review,command,'local-preview');
       }
-      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;}
+      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;if(hostedCatalog&&(response.catalogMode!=='staging-qa'||!catalogValid(updated,false)))throw new Error('REVIEW_INSPECTION_REQUIRED');}
       setReview(updated);
       if (!readReviewForUse(updated).ok) throw new Error('REVIEW_INSPECTION_REQUIRED');
       setNotice('Saved successfully.');return true;
@@ -164,6 +169,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   function open(mode:'requirement'|'version'|'evidence'|'reject',id=''){
     if (!review || decisionInspectionRequired) {setError('REVIEW_INSPECTION_REQUIRED');return;}
     if(busy)return;
+    if(!preview&&hostedCatalog&&!catalogWritesEnabled){setError('CATALOG_QA_WRITES_CLOSED');return;}
     const context=captureEditorContext(review,mode,id);
     if(!context){setError('Select a valid requirement before opening this form.');return;}
     setEditorContext(context);
@@ -195,6 +201,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       sessionUser={localUsername} onLogout={onLogout} loggingOut={loggingOut} sessionError={sessionError}>
       <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON (minimized)</button>}</>} />
       {!sessionReviews && preview && <div className="preview-banner">{catalog?'Catalog preview · synthetic data only. Jira authorization and Forge persistence are not active.':'Local preview · sample data only. Jira access and Forge persistence become active after deployment.'}</div>}
+      {!preview&&hostedCatalog&&<div className="preview-banner">Catalog staging QA · one synthetic Jira issue only. {catalogWritesEnabled?'Server-gated writes; not a public release.':'Writes closed; read-only.'}</div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
       {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
@@ -223,7 +230,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       {modal==='requirement'&&<label className="check"><input type="checkbox" checked={mandatory} onChange={e=>setMandatory(e.target.checked)}/>Mandatory requirement</label>}
       {modal==='evidence'&&<><label className="field">Test result<select value={result} onChange={e=>setResult(e.target.value)}><option value="passed">Passed</option><option value="failed">Failed</option></select></label>{!catalog&&<label className="field">Evidence HTTPS URL (optional)<input type="url" value={link} onChange={e=>setLink(e.target.value)} placeholder="https://..."/></label>}</>}
       {modal==='reject'&&<label className="field">Rejection reason{catalog?<select aria-label="Rejection reason" autoFocus required value={note} onChange={e=>setNote(e.target.value)}><option value="">Select a rejection reason</option>{CATALOG_REJECTION_NOTES.map(item=><option key={item} value={item}>{item}</option>)}</select>:<textarea autoFocus required minLength={5} maxLength={500} value={note} onChange={e=>setNote(e.target.value)} />}</label>}
-      {catalog&&<p className="muted">Structured entries only. No user identity, custom notes or evidence URLs are recorded in this local catalog preview.</p>}
+      {catalog&&<p className="muted">Structured entries only. No user identity, custom notes or evidence URLs are recorded in this catalog candidate.</p>}
       {modal==='version'&&<div className="warning"><AlertTriangle size={18}/> Publishing a new version can require revalidation of an existing approval.</div>}
       {error&&<div className="error">{error}</div>}
       <div className="footer-actions"><button type="button" onClick={()=>setModal(null)}>Cancel</button><button type="submit" className="primary" disabled={busy}><Save size={16}/> Save</button></div>

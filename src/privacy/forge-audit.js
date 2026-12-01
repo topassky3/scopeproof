@@ -17,10 +17,16 @@ import { runClassifiedTransportProbe } from './classified-transport-probe.js';
 import { inspectStagingManaged } from './staging-managed-inspection.js';
 import { readReviewForUse } from '../review-read.js';
 import { actorInventory } from './review-data.js';
+import { runCatalogQaControl } from './catalog-qa-runtime.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  if(process.env.SCOPEPROOF_CATALOG_QA_MODE!==undefined||process.env.SCOPEPROOF_CATALOG_QA_TARGET!==undefined){
+    const result=await runCatalogQaControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
+    console.info('CATALOG_QA_CONTROL',result);
+    return {statusCode:result.status==='held'?500:204};
+  }
   // One separately authorized registry initialization in frozen staging.
   if(process.env.SCOPEPROOF_BOOTSTRAP_MODE==='initialize'){
     try{
