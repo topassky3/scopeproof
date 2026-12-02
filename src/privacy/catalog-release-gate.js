@@ -3,6 +3,7 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {APP_ID,BOOTSTRAP_KEY} from './fresh-installation.js';
+import {resolveJudgeAuthority} from './judge-authority.js';
 
 export const CATALOG_RELEASE_CONTROL='catalog-release:v1:control';
 const NOMINAL_CONTROL='privacy-control:v1:reviews', QA_CONTROL='catalog-qa:v1:control';
@@ -27,11 +28,35 @@ const exactPage=(page,keys)=>Array.isArray(page?.results)&&page.nextCursor===und
 // authority: independent provisioning/no restore, writer exclusion/quiescence,
 // exact installation and explicit permission. A callback is a test seam here;
 // there is no live implementation. Index observations alone are insufficient.
-export async function prepareFrozenCatalogRelease({kvs,Filter,FilterConditions},context,env,{authorizeFresh}={}){
+export async function prepareFrozenCatalogRelease(deps,context,env,{authorizeFresh}={}){
  const id=identity(context,env);
  if(!id||typeof authorizeFresh!=='function')return result('blocked','authority-or-context');
+ return prepareCatalog(deps,id,()=>authorizeFresh(id));
+}
+
+// Offline judge path: same transaction fence, distinct schema bound to one
+// immutable target. The existing J6 control/keyspace cannot be reopened.
+// An installation event receipt and independently reviewed provisioning are
+// still required. No production handler invokes this candidate.
+export function judgeCatalogBinding(context,env,phase){
+ const a=resolveJudgeAuthority(context,env);
+ if(a.phase!==phase)throw Error('JUDGE_AUTHORITY_BLOCKED');
+ const {appId,installationId,environmentId,environmentType,projectId,projectKey,issueId,issueKey}=a;
+ return Object.freeze({id:Object.freeze({appId,installationId,environmentId}),target:Object.freeze({environmentType,projectId,projectKey,issueId,issueKey})});
+}
+export async function prepareFrozenJudgeCatalog(deps,context,env,{authorizeFresh}={}){
  try{
-  const authorized=async()=>await authorizeFresh(id)===true;
+  if(context?.moduleKey!=='scopeproof-privacy-audit'||typeof authorizeFresh!=='function')return result('blocked','authority-or-context');
+  const binding=judgeCatalogBinding(context,env,'prepare');
+  const authorized=async()=>{
+   try{return equal(binding,judgeCatalogBinding(context,env,'prepare'))&&await authorizeFresh(binding)===true&&equal(binding,judgeCatalogBinding(context,env,'prepare'));}catch{return false;}
+  };
+  return await prepareCatalog(deps,binding.id,authorized,binding.target);
+ }catch{return result('blocked','authority-or-context');}
+}
+async function prepareCatalog({kvs,Filter,FilterConditions},id,authorizeFresh,target){
+ try{
+  const authorized=async()=>await authorizeFresh()===true;
   if(!await authorized())return result('blocked','independent-authority');
   const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo,missing=FilterConditions?.notExists;
   if(typeof eq!=='function'||typeof missing!=='function')return result('held','sdk-unverified');
@@ -47,7 +72,7 @@ export async function prepareFrozenCatalogRelease({kvs,Filter,FilterConditions},
     exactPage(await jobs.query().index('by-key').limit(2).getMany(),[BOOTSTRAP_KEY]);
   };
   if(!await observedEmpty()||!await authorized()||!await observedEmpty())return result('held','fresh-cutover-unverified');
-  const value={revision:'0',token:randomUUID(),payload:{schema:1,kind:'catalog-release',...id,phase:'frozen',keys:[]}};
+  const value={revision:'0',token:randomUUID(),payload:{schema:1,kind:target?'judge-catalog':'catalog-release',...id,...(target?{target}:{}),phase:'frozen',keys:[]}};
   const absent=()=>new Filter().and('revision',missing.call(FilterConditions));
   const receiptCondition=new Filter().and('revision',eq.call(FilterConditions,snapshot.revision)).and('token',eq.call(FilterConditions,snapshot.token));
   try{

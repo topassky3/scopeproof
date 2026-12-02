@@ -4,7 +4,7 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {APP_ID,BOOTSTRAP_KEY} from './fresh-installation.js';
-import {CATALOG_RELEASE_CONTROL as CONTROL} from './catalog-release-gate.js';
+import {CATALOG_RELEASE_CONTROL as CONTROL,judgeCatalogBinding} from './catalog-release-gate.js';
 import {assertCatalogReview} from './catalog-candidate.js';
 import {assertMinimalWrapperSchema} from './minimal-schema.js';
 import {MAX_REVIEW_BYTES} from '../review-store.js';
@@ -19,7 +19,7 @@ const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).
 const fail=()=>{throw Error('CATALOG_RELEASE_HELD');};
 const config={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen'};
 const outcome=phase=>({phase,releaseReady:false,reportEligible:false,rightsComplete:false,completeInstallation:false});
-export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},context,env,{authorizeQa,authorizeClose}={}){
+export function createIsolatedCatalogReleaseIO(deps,context,env,{authorizeQa,authorizeClose}={}){
  let id;
  const mode=env?.SCOPEPROOF_CATALOG_RELEASE_MODE;
  try{
@@ -27,6 +27,27 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
   if(context.environmentType!=='STAGING'||context.appAri.appId!==APP_ID||context.appAri.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(installationId)||!uuid(environmentId)||context.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installationId||env.SCOPEPROOF_CATALOG_RELEASE_INSTALLATION!==installationId||!Object.entries(config).every(([k,v])=>env[k]===v)||Object.keys(env).some(k=>k.startsWith('SCOPEPROOF_')&&!Object.hasOwn(config,k)&&!['SCOPEPROOF_CATALOG_RELEASE_INSTALLATION','SCOPEPROOF_CATALOG_RELEASE_MODE'].includes(k))||!['isolated-qa','close-qa'].includes(mode)||typeof authorizeClose!=='function'||(mode==='isolated-qa'&&typeof authorizeQa!=='function'))fail();
   id=Object.freeze({appId:APP_ID,installationId,environmentId});
  }catch{fail();}
+ return createCatalogIO(deps,id,mode,{authorizeQa,authorizeClose});
+}
+
+// Offline judge adapter. No synthetic Forge context or translated environment:
+// the explicit C2 admission is rechecked against the actual supplied context.
+export function createJudgeCatalogIO(deps,context,env,{authorizeEvaluate,authorizeClose}={}){
+ let binding,phase;
+ try{
+  try{binding=judgeCatalogBinding(context,env,'evaluate');phase='evaluate';}
+  catch{binding=judgeCatalogBinding(context,env,'close');phase='close';}
+  if((phase==='evaluate'&&typeof authorizeEvaluate!=='function')||(phase==='close'&&typeof authorizeClose!=='function'))fail();
+ }catch{fail();}
+ const allowed=async(p,fn)=>{
+  try{return phase===p&&equal(binding,judgeCatalogBinding(context,env,p))&&typeof fn==='function'&&await fn(binding)===true&&equal(binding,judgeCatalogBinding(context,env,p));}catch{return false;}
+ };
+ return createCatalogIO(deps,binding.id,phase==='evaluate'?'isolated-qa':'close-qa',{
+  authorizeQa:()=>allowed('evaluate',authorizeEvaluate),authorizeClose:()=>allowed('close',authorizeClose),
+  target:binding.target,controlModule:()=>context?.moduleKey==='scopeproof-privacy-audit'
+ });
+}
+function createCatalogIO({kvs,Filter,FilterConditions},id,mode,{authorizeQa,authorizeClose,target,controlModule}){
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo,missing=FilterConditions?.notExists;
  if(typeof eq!=='function'||typeof missing!=='function')fail();
  const jobs=()=>kvs.entity(JOB),reviews=()=>kvs.entity(REVIEW);
@@ -34,10 +55,10 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
  const absent=()=>new Filter().and('revision',missing.call(FilterConditions));
  const authority=async()=>{if(mode!=='isolated-qa'||await authorizeQa(id)!==true)fail();};
  const closeAuthority=async()=>{if(await authorizeClose(id)!==true)fail();};
- const key=k=>{if(!logical(k))fail();return PREFIX+k.slice(7);};
+ const key=k=>{if(!logical(k)||(target&&k!=='review:'+target.issueId))fail();return PREFIX+k.slice(7);};
  function controlOK(row){
   const p=row?.payload;
-  if(!exact(row,['revision','token','payload'])||!rev(row.revision)||!uuid(row.token)||!exact(p,['schema','kind','appId','installationId','environmentId','phase','keys'])||p.schema!==1||p.kind!=='catalog-release'||!Object.entries(id).every(([k,v])=>p[k]===v)||!['frozen','qa-open','closed'].includes(p.phase)||!Array.isArray(p.keys)||p.keys.length>20||!p.keys.every(physical)||!equal(p.keys,[...new Set(p.keys)].sort())||(p.phase==='frozen'&&(row.revision!=='0'||p.keys.length!==0))||(p.phase!=='frozen'&&row.revision==='0'))fail();
+  if(!exact(row,['revision','token','payload'])||!rev(row.revision)||!uuid(row.token)||!exact(p,['schema','kind','appId','installationId','environmentId','phase','keys',...(target?['target']:[])])||p.schema!==1||p.kind!==(target?'judge-catalog':'catalog-release')||(target&&!equal(p.target,target))||!Object.entries(id).every(([k,v])=>p[k]===v)||!['frozen','qa-open','closed'].includes(p.phase)||!Array.isArray(p.keys)||p.keys.length>(target?1:20)||!p.keys.every(physical)||(target&&p.keys.some(k=>k!==PREFIX+target.issueId))||!equal(p.keys,[...new Set(p.keys)].sort())||(p.phase==='frozen'&&(row.revision!=='0'||p.keys.length!==0))||(p.phase!=='frozen'&&row.revision==='0'))fail();
   return row;
  }
  async function state(){
@@ -67,7 +88,7 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
  function rowOK(k,value){
   try{assertMinimalWrapperSchema(value);assertCatalogReview(value.review);
    const r=value.review;
-   if(k!==PREFIX+r.issueId||value.projectId!==r.projectId||value.issueKey!==r.issueKey||value.revision!==String(r.revision)||!rev(value.revision)||Number(value.revision)<1||!uuid(value.token)||Buffer.byteLength(JSON.stringify(value),'utf8')>MAX_REVIEW_BYTES)fail();
+   if((target&&(r.issueId!==target.issueId||r.issueKey!==target.issueKey||r.projectId!==target.projectId||r.projectKey!==target.projectKey))||k!==PREFIX+r.issueId||value.projectId!==r.projectId||value.issueKey!==r.issueKey||value.revision!==String(r.revision)||!rev(value.revision)||Number(value.revision)<1||!uuid(value.token)||Buffer.byteLength(JSON.stringify(value),'utf8')>MAX_REVIEW_BYTES)fail();
   }catch{fail();}
   return value;
  }
@@ -79,7 +100,7 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
  const openState=async()=>{const s=await state();if(s.control.payload.phase!=='qa-open')fail();return s;};
  return {
   // Only synthetic isolated QA. No production release authority.
-  async open(){const s=await state();if(s.control.payload.phase!=='frozen')fail();
+  async open(){if(target&&!controlModule())fail();const s=await state();if(s.control.payload.phase!=='frozen')fail();
    const page=await reviews().query().index('by-key').limit(1).getMany();
    const basic=await kvs.query().limit(1).getMany();
    const aux=await jobs().query().index('by-key').limit(3).getMany();
@@ -90,6 +111,7 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
   // No receipt/nominal read is required: terminal closure only changes the
   // exact installation-bound control and cannot create or reopen review data.
   async close(){
+   if(target&&!controlModule())fail();
    await closeAuthority();
    const old=controlOK(await jobs().get(CONTROL));
    if(old.payload.phase==='closed')return outcome('closed');
@@ -100,25 +122,25 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
    if(!equal(next,await jobs().get(CONTROL)))fail();
    return outcome('closed');
   },
-  async get(k){const s=await openState(),v=await lookup(s,k);await unchanged(s);return v;},
-  async legacyGet(k){const s=await openState();await collision(k);await unchanged(s);return undefined;},
+  async get(k){if(target)key(k);const s=await openState(),v=await lookup(s,k);await unchanged(s);return v;},
+  async legacyGet(k){if(target)key(k);const s=await openState();await collision(k);await unchanged(s);return undefined;},
   async createIfAbsent(k,value){
-   const s=await openState(),p=key(k),v=structuredClone(rowOK(p,value));
-   if(v.revision!=='1'||s.control.payload.keys.length>=20||await lookup(s,k)!=null)fail();
+   if(target)key(k);const s=await openState(),p=key(k),v=structuredClone(rowOK(p,value));
+   if(v.revision!=='1'||s.control.payload.keys.length>=(target?1:20)||await lookup(s,k)!=null)fail();
    const next=successor(s.control,'qa-open',[...s.control.payload.keys,p]);
    await unchanged(s);
    await fence(s).set(CONTROL,next,{entityName:JOB,conditions:cond(s.control.revision,s.control.token)})
     .set(p,v,{entityName:REVIEW,conditions:absent()}).execute();
   },
   async replaceIfRevision(k,revision,value,token){
-   const s=await openState(),p=key(k),v=structuredClone(rowOK(p,value)),old=await lookup(s,k);
+   if(target)key(k);const s=await openState(),p=key(k),v=structuredClone(rowOK(p,value)),old=await lookup(s,k);
    if(!old||!rev(revision)||!uuid(token)||old.revision!==revision||old.token!==token||Number(v.revision)!==Number(revision)+1||v.token===token)fail();
    await unchanged(s);
    await fence(s).check(CONTROL,{entityName:JOB,conditions:cond(s.control.revision,s.control.token)})
     .set(p,v,{entityName:REVIEW,conditions:cond(revision,token)}).execute();
   },
   async listPage(projectId,cursor){
-   if(typeof projectId!=='string'||!/^[1-9][0-9]{0,47}$/.test(projectId)||cursor!==undefined)fail();
+   if(typeof projectId!=='string'||!/^[1-9][0-9]{0,47}$/.test(projectId)||cursor!==undefined||(target&&projectId!==target.projectId))fail();
    const s=await openState(),keys=[];
    for(const p of s.control.payload.keys){const row=await lookup(s,'review:'+p.slice(PREFIX.length));if(row.projectId===projectId)keys.push(row.issueKey);}
    await unchanged(s);return {keys};
