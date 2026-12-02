@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectClosedCatalogQa } from '../src/privacy/catalog-lifecycle-inventory.js';
+import { inspectClosedCatalogQa, runClosedCatalogInspection, J5_INSPECTION_MODE } from '../src/privacy/catalog-lifecycle-inventory.js';
 import { APP_ID, BOOTSTRAP_KEY } from '../src/privacy/fresh-installation.js';
 import { CONTROL_KEY } from '../src/privacy/managed-writes.js';
 import { CATALOG_QA_CONTROL } from '../src/privacy/catalog-qa-runtime.js';
@@ -59,4 +59,32 @@ test('J5 changes during direct reread held',async()=>{
 });
 test('J5 read error sanitized and no write API required',async()=>{
  const m=mock();m.onRead=()=>{throw Error('private:synthetic:operator');};const x=await inspectClosedCatalogQa(m.kvs);assert.equal(x.reason,'inspection-unconfirmed');assert.ok(!JSON.stringify(x).includes('private:'));
+});
+
+const j5Context={environmentType:'STAGING',moduleKey:'scopeproof-privacy-audit',appAri:{appId:APP_ID,toString:()=> 'ari:cloud:ecosystem::app/'+APP_ID},installationAri:{installationId:INSTALL,toString:()=> 'ari:cloud:ecosystem::installation/'+INSTALL},environmentAri:{environmentId:ENV}};
+const j5Env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',SCOPEPROOF_J5_INSPECT:J5_INSPECTION_MODE};
+async function blockedWithoutRead(context,env){
+ const m=mock();const x=await runClosedCatalogInspection(m.kvs,context,env);
+ assert.equal(x.status,'blocked');assert.equal(m.reads,0);assert.equal(x.releaseReady,false);assert.equal(x.writesEnabled,false);
+}
+test('J5C exact frozen staging context invokes bounded inspector, no writes',async()=>{
+ const m=mock(),before=structuredClone([m.jobs,m.reviews,m.legacy]);
+ const x=await runClosedCatalogInspection(m.kvs,j5Context,j5Env);
+ assert.equal(x.status,'observed');assert.equal(x.counts.catalogRevision,10);assert.ok(m.reads>0);
+ assert.deepEqual([m.jobs,m.reviews,m.legacy],before);
+ for(const k of ['releaseReady','reportEligible','completeInstallation','rightsComplete','cleanupAuthorized','writesEnabled'])assert.equal(x[k],false);
+});
+test('J5C other environments and module blocked before storage',async()=>{
+ for(const patch of [{environmentType:'PRODUCTION'},{environmentType:'DEVELOPMENT'},{moduleKey:'other'}])await blockedWithoutRead({...j5Context,...patch},j5Env);
+});
+test('J5C wrong app, installation, environment or noncanonical ARI blocked',async()=>{
+ for(const patch of [{appAri:{...j5Context.appAri,appId:'wrong'}},{installationAri:{...j5Context.installationAri,installationId:'wrong'}},{environmentAri:{environmentId:'wrong'}},{installationAri:{...j5Context.installationAri,toString:()=> 'wrong'}}])await blockedWithoutRead({...j5Context,...patch},j5Env);
+});
+test('J5C missing opt-in, unfrozen and competing modes blocked',async()=>{
+ for(const patch of [{SCOPEPROOF_J5_INSPECT:undefined},{SCOPEPROOF_J5_INSPECT:'unknown'},{SCOPEPROOF_PRIVACY_WRITE_MODE:'managed'},{SCOPEPROOF_PRIVACY_MODE:'inventory'},{SCOPEPROOF_BOOTSTRAP_MODE:'initialize'},{SCOPEPROOF_ACTOR_MODE:'minimal'},{SCOPEPROOF_CATALOG_QA_MODE:'close'},{SCOPEPROOF_CATALOG_QA_TARGET:'10203:66408:SPS-2'},{SCOPEPROOF_E1_INSPECT:'x'},{SCOPEPROOF_PRIVACY_FIXTURE_INSTALLATION:INSTALL}])await blockedWithoutRead(j5Context,{...j5Env,...patch});
+});
+test('J5C authorized inspection holds on unstable or unreadable storage',async()=>{
+ const m=mock();m.onRead=()=>{throw Error('private-account-value');};
+ const x=await runClosedCatalogInspection(m.kvs,j5Context,j5Env);
+ assert.equal(x.status,'held');assert.equal(x.reason,'inspection-unconfirmed');assert.equal(x.counts,null);assert.ok(!JSON.stringify(x).includes('private-account-value'));
 });

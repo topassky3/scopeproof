@@ -18,10 +18,19 @@ import { inspectStagingManaged } from './staging-managed-inspection.js';
 import { readReviewForUse } from '../review-read.js';
 import { actorInventory } from './review-data.js';
 import { runCatalogQaControl } from './catalog-qa-runtime.js';
+import { runClosedCatalogInspection } from './catalog-lifecycle-inventory.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  // Any explicit J5 request takes precedence and fails closed on conflicting modes.
+  if(process.env.SCOPEPROOF_J5_INSPECT!==undefined){
+    try{
+      const result=await runClosedCatalogInspection(kvs,getAppContext(),process.env);
+      console.info('CATALOG_LIFECYCLE_INSPECTION',result);
+      return {statusCode:result.status==='observed'?204:500};
+    }catch{console.error('CATALOG_LIFECYCLE_INSPECTION_FAILED');return {statusCode:500};}
+  }
   if(process.env.SCOPEPROOF_CATALOG_QA_MODE!==undefined||process.env.SCOPEPROOF_CATALOG_QA_TARGET!==undefined){
     const result=await runCatalogQaControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
     console.info('CATALOG_QA_CONTROL',result);

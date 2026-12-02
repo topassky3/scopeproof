@@ -69,3 +69,28 @@ export async function inspectClosedCatalogQa(kvs){
   return result('observed','bounded-closed-qa',{nominalReviews:1,catalogReviews:1,nominalStructuredAccounts:namedAccounts,catalogRevision:catalog.review.revision,auxiliaryRecords:3,legacyCopiesObserved:0,stableReadback:true});
  }catch(e){return result('held',allowedReasons.has(e?.message)?e.message:'inspection-unconfirmed');}
 }
+
+// Explicit one-installation inspection. Never an authorization to mutate or report.
+export const J5_INSPECTION_MODE='closed-sps-qa-v1';
+const j5Env=Object.freeze({
+ SCOPEPROOF_ACTOR_MODE:'named',
+ SCOPEPROOF_BOOTSTRAP_MODE:'disabled',
+ SCOPEPROOF_PRIVACY_MODE:'disabled',
+ SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',
+ SCOPEPROOF_J5_INSPECT:J5_INSPECTION_MODE
+});
+export function closedCatalogInspectionAllowed(context,env){
+ try{
+  return context.environmentType.toUpperCase()==='STAGING'&&
+   context.moduleKey==='scopeproof-privacy-audit'&&
+   context.appAri.appId===APP_ID&&context.appAri.toString()==='ari:cloud:ecosystem::app/'+APP_ID&&
+   context.installationAri.installationId===INSTALL&&context.installationAri.toString()==='ari:cloud:ecosystem::installation/'+INSTALL&&
+   context.environmentAri.environmentId===ENV&&
+   Object.entries(j5Env).every(([k,v])=>env[k]===v)&&
+   Object.keys(env).every(k=>!k.startsWith('SCOPEPROOF_')||Object.hasOwn(j5Env,k));
+ }catch{return false;}
+}
+export async function runClosedCatalogInspection(kvs,context,env){
+ if(!closedCatalogInspectionAllowed(context,env))return result('blocked','configuration-or-context');
+ return inspectClosedCatalogQa(kvs);
+}
