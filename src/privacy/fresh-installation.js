@@ -24,6 +24,9 @@ function receiptMatches(row,id){
 // never initializes a registry and never certifies an empty installation.
 export async function captureInstallation(io,event,context,env){
   if(env?.SCOPEPROOF_BOOTSTRAP_MODE!=='capture'||!frozen(env))return result('disabled','configuration');
+  // Reject every other ScopeProof mode before touching installation storage.
+  const captureKeys=new Set(['SCOPEPROOF_BOOTSTRAP_MODE','SCOPEPROOF_PRIVACY_WRITE_MODE','SCOPEPROOF_PRIVACY_MODE','SCOPEPROOF_ACTOR_MODE']);
+  if(Object.keys(env).some(k=>k.startsWith('SCOPEPROOF_')&&!captureKeys.has(k)))return result('blocked','configuration-conflict');
   const id=identity(context);
   if(!id||context.moduleKey!=='scopeproof-install-capture'||event?.id!==id.installationId||
      event?.app?.id!==APP_ID||(event.environment!==undefined&&event.environment?.id!==id.environmentId))return result('blocked','identity');

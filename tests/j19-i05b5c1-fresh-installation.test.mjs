@@ -9,6 +9,17 @@ const env={SCOPEPROOF_BOOTSTRAP_MODE:'capture',SCOPEPROOF_PRIVACY_WRITE_MODE:'fr
 const initEnv={...env,SCOPEPROOF_BOOTSTRAP_MODE:'initialize',SCOPEPROOF_BOOTSTRAP_INSTALLATION:id};
 function fixture(){let receipt=null,control=null,writes=0,reads=0;const io={readReceipt:async()=>{reads++;return structuredClone(receipt)},readControl:async()=>{reads++;return structuredClone(control)},createReceipt:async r=>{if(receipt)throw Error('occupied');receipt=structuredClone(r);writes++},observeEmpty:async()=>true,initialize:async(keys,gate)=>{assert.deepEqual(keys,[]);if(!await gate()||!await gate())throw Error('gate');control={revision:'0',token:randomUUID(),payload:{schema:1,phase:'open',keys:[]}};writes++;return structuredClone(control)}};return {io,get receipt(){return receipt},get control(){return control},get writes(){return writes},get reads(){return reads},setControl:x=>control=x,setReceipt:x=>receipt=x};}
 const cap=f=>captureInstallation(f.io,event,ctx,env);
+test('capture rejects conflicting ScopeProof configuration before any storage access',async()=>{
+ const f=fixture();
+ for(const [key,value] of Object.entries({SCOPEPROOF_CATALOG_RELEASE_MODE:'close-qa',SCOPEPROOF_CATALOG_RELEASE_INSTALLATION:id,SCOPEPROOF_CATALOG_RELEASE_APPROVAL:'test',SCOPEPROOF_CATALOG_QA_MODE:'isolated-qa',SCOPEPROOF_CATALOG_QA_TARGET:'test',SCOPEPROOF_J5_INSPECT:'test',SCOPEPROOF_MANAGED_QA_APPROVAL:'test',SCOPEPROOF_BOOTSTRAP_INSTALLATION:id,SCOPEPROOF_UNKNOWN_MODE:'test'})){
+  const r=await captureInstallation(f.io,event,ctx,{...env,[key]:value});
+  assert.equal(r.status,'blocked');assert.equal(r.reason,'configuration-conflict');
+  assert.equal(r.writesEnabled,false);assert.equal(r.releaseReady,false);
+  assert.equal(f.reads,0);assert.equal(f.writes,0);
+ }
+ assert.equal((await captureInstallation(f.io,event,ctx,{...env,PATH:'test'})).status,'captured');
+ assert.equal(f.writes,1);
+});
 test('captures only installation metadata; never installer ID or registry',async()=>{const f=fixture();const r=await cap(f);assert.equal(r.status,'captured');assert.equal(f.writes,1);assert.equal(f.control,null);assert.ok(!JSON.stringify(f.receipt).includes(event.installerAccountId));assert.equal(r.releaseReady,false)});
 test('duplicate and concurrent capture never overwrite receipt',async()=>{const f=fixture();const rs=await Promise.all([cap(f),cap(f)]);assert.ok(rs.every(r=>r.status==='captured'));assert.equal(f.writes,1);assert.equal((await cap(f)).status,'captured');assert.equal(f.writes,1)});
 test('wrong environment, mismatched identity and unfrozen mode inert',async()=>{const f=fixture();for(const [e,c,v] of [[event,{...ctx,environmentType:'PRODUCTION'},env],[{...event,id:eid},ctx,env],[event,ctx,{...env,SCOPEPROOF_PRIVACY_WRITE_MODE:'managed'}]])assert.notEqual((await captureInstallation(f.io,e,c,v)).status,'captured');assert.equal(f.reads,0);assert.equal(f.writes,0)});
