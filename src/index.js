@@ -8,6 +8,7 @@ import { createAuthorizedCommand } from './privacy/authorized-command.js';
 import { assertRuntimeWriteAllowed } from './privacy/runtime-write-gate.js';
 import { createCatalogQaHandlers } from './privacy/catalog-qa-runtime.js';
 import { releaseQaSelected, createReleaseQaHandlers } from './privacy/catalog-release-runtime.js';
+import { judgeModeSelected, createJudgeRuntimeHandlers } from './privacy/judge-runtime.js';
 
 // Forge's ESM bundler can expose the CommonJS resolver as a namespace object.
 // Unwrap its default export before constructing it (Node/Forge interop).
@@ -32,7 +33,14 @@ async function jiraIssue(issueKey) {
 // Only an explicit server-side staging QA configuration selects the catalog.
 // No payload, browser flag or actor mode can select the writer.
 const catalogQaSelected = process.env.SCOPEPROOF_CATALOG_QA_MODE !== undefined || process.env.SCOPEPROOF_CATALOG_QA_TARGET !== undefined;
-if (releaseQaSelected(process.env)) {
+if (judgeModeSelected(process.env)) {
+  for (const name of ['getReview','command','listReviews']) {
+    resolver.define(name, async request => {
+      const handlers=createJudgeRuntimeHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);
+      return handlers[name](request);
+    });
+  }
+} else if (releaseQaSelected(process.env)) {
   for (const name of ['getReview','command','listReviews']) {
     resolver.define(name, async request => {
       const handlers=createReleaseQaHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);

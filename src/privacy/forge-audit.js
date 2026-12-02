@@ -20,10 +20,18 @@ import { actorInventory } from './review-data.js';
 import { runCatalogQaControl } from './catalog-qa-runtime.js';
 import { runClosedCatalogInspection } from './catalog-lifecycle-inventory.js';
 import { releaseQaSelected, runReleaseQaControl } from './catalog-release-runtime.js';
+import { judgeModeSelected, runJudgeControl } from './judge-runtime.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  if(judgeModeSelected(process.env)){
+    try{
+      const result=await runJudgeControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
+      console.info('JUDGE_CATALOG_CONTROL',result);
+      return {statusCode:result.status==='held'||result.status==='blocked'?500:204};
+    }catch{console.error('JUDGE_CATALOG_CONTROL_FAILED');return {statusCode:500};}
+  }
   if(releaseQaSelected(process.env)){
     try{
       const result=await runReleaseQaControl({kvs,Filter,FilterConditions},getAppContext(),process.env);

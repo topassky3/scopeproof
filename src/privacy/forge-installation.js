@@ -1,11 +1,19 @@
 import { getAppContext } from '@forge/api';
-import { kvs } from '@forge/kvs';
+import { kvs,Filter,FilterConditions } from '@forge/kvs';
+import { judgeModeSelected,runJudgeCapture } from './judge-runtime.js';
 import { BOOTSTRAP_KEY,captureInstallation } from './fresh-installation.js';
 import { CONTROL_KEY } from './managed-writes.js';
 
 // Dedicated lifecycle trigger, inert outside the explicit frozen staging mode.
 // No real account reporting, registry initialization or removal is performed.
 export async function handler(event){
+  if(judgeModeSelected(process.env)){
+    try{
+      const result=await runJudgeCapture({kvs,Filter,FilterConditions},event,getAppContext(),process.env);
+      console.info('JUDGE_INSTALL_CAPTURE',result);
+    }catch{console.error('JUDGE_INSTALL_CAPTURE_FAILED');}
+    return;
+  }
   if(process.env.SCOPEPROOF_BOOTSTRAP_MODE!=='capture')return;
   try{
     const context=getAppContext();
