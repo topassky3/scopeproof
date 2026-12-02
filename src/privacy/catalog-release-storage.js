@@ -17,13 +17,14 @@ const logical=v=>typeof v==='string'&&/^review:[1-9][0-9]{0,47}$/.test(v);
 const physical=v=>typeof v==='string'&&/^catalog-release:review:[1-9][0-9]{0,47}$/.test(v);
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const fail=()=>{throw Error('CATALOG_RELEASE_HELD');};
-const config={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',SCOPEPROOF_CATALOG_RELEASE_MODE:'isolated-qa'};
+const config={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen'};
 const outcome=phase=>({phase,releaseReady:false,reportEligible:false,rightsComplete:false,completeInstallation:false});
-export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},context,env,{authorizeQa}={}){
+export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},context,env,{authorizeQa,authorizeClose}={}){
  let id;
+ const mode=env?.SCOPEPROOF_CATALOG_RELEASE_MODE;
  try{
   const installationId=context.installationAri.installationId,environmentId=context.environmentAri.environmentId;
-  if(context.environmentType!=='STAGING'||context.appAri.appId!==APP_ID||context.appAri.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(installationId)||!uuid(environmentId)||context.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installationId||env.SCOPEPROOF_CATALOG_RELEASE_INSTALLATION!==installationId||!Object.entries(config).every(([k,v])=>env[k]===v)||Object.keys(env).some(k=>k.startsWith('SCOPEPROOF_')&&!Object.hasOwn(config,k)&&k!=='SCOPEPROOF_CATALOG_RELEASE_INSTALLATION')||typeof authorizeQa!=='function')fail();
+  if(context.environmentType!=='STAGING'||context.appAri.appId!==APP_ID||context.appAri.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(installationId)||!uuid(environmentId)||context.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installationId||env.SCOPEPROOF_CATALOG_RELEASE_INSTALLATION!==installationId||!Object.entries(config).every(([k,v])=>env[k]===v)||Object.keys(env).some(k=>k.startsWith('SCOPEPROOF_')&&!Object.hasOwn(config,k)&&!['SCOPEPROOF_CATALOG_RELEASE_INSTALLATION','SCOPEPROOF_CATALOG_RELEASE_MODE'].includes(k))||!['isolated-qa','close-qa'].includes(mode)||typeof authorizeClose!=='function'||(mode==='isolated-qa'&&typeof authorizeQa!=='function'))fail();
   id=Object.freeze({appId:APP_ID,installationId,environmentId});
  }catch{fail();}
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo,missing=FilterConditions?.notExists;
@@ -31,7 +32,8 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
  const jobs=()=>kvs.entity(JOB),reviews=()=>kvs.entity(REVIEW);
  const cond=(r,t)=>new Filter().and('revision',eq.call(FilterConditions,r)).and('token',eq.call(FilterConditions,t));
  const absent=()=>new Filter().and('revision',missing.call(FilterConditions));
- const authority=async()=>{if(await authorizeQa(id)!==true)fail();};
+ const authority=async()=>{if(mode!=='isolated-qa'||await authorizeQa(id)!==true)fail();};
+ const closeAuthority=async()=>{if(await authorizeClose(id)!==true)fail();};
  const key=k=>{if(!logical(k))fail();return PREFIX+k.slice(7);};
  function controlOK(row){
   const p=row?.payload;
@@ -84,7 +86,20 @@ export function createIsolatedCatalogReleaseIO({kvs,Filter,FilterConditions},con
    const keys=page=>Array.isArray(page?.results)&&page.nextCursor===undefined?page.results.map(x=>x?.key).sort():null;
    if(!equal(keys(page),[])||!equal(keys(basic),[])||!equal(keys(aux),[BOOTSTRAP_KEY,CONTROL].sort()))fail();
    return phaseChange(s,'qa-open');},
-  async close(){const s=await state();if(s.control.payload.phase==='closed')return outcome('closed');if(s.control.payload.phase!=='qa-open')fail();return phaseChange(s,'closed');},
+  // A distinct trusted authority may close after write authority is withdrawn.
+  // No receipt/nominal read is required: terminal closure only changes the
+  // exact installation-bound control and cannot create or reopen review data.
+  async close(){
+   await closeAuthority();
+   const old=controlOK(await jobs().get(CONTROL));
+   if(old.payload.phase==='closed')return outcome('closed');
+   const next=successor(old,'closed');
+   await closeAuthority();
+   if(!equal(old,await jobs().get(CONTROL)))fail();
+   try{await kvs.transact().set(CONTROL,next,{entityName:JOB,conditions:cond(old.revision,old.token)}).execute();}catch{/* exact readback only */}
+   if(!equal(next,await jobs().get(CONTROL)))fail();
+   return outcome('closed');
+  },
   async get(k){const s=await openState(),v=await lookup(s,k);await unchanged(s);return v;},
   async legacyGet(k){const s=await openState();await collision(k);await unchanged(s);return undefined;},
   async createIfAbsent(k,value){

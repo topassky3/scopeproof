@@ -39,7 +39,7 @@ test('J6A unknown failures sanitized and post-commit authority loss leaves froze
 const issue={id:'123',key:'ABC-1',projectId:'10',projectKey:'ABC'};
 const physicalKey='catalog-release:review:123';
 const qaEnv=m=>({...m.env,SCOPEPROOF_CATALOG_RELEASE_MODE:'isolated-qa'});
-const qaIO=(m,authorizeQa=async()=>true)=>createIsolatedCatalogReleaseIO(m.deps,m.context,qaEnv(m),{authorizeQa});
+const qaIO=(m,authorizeQa=async()=>true,authorizeClose=async()=>true)=>createIsolatedCatalogReleaseIO(m.deps,m.context,qaEnv(m),{authorizeQa,authorizeClose});
 const prepared=async()=>{const m=setup();assert.equal((await m.run()).status,'prepared');return m;};
 const qaStore=io=>createCatalogStore(io,{writeMode:'isolated-test',authorizeWrite:async()=>true});
 const add=(store,i=issue,expectedRevision=0)=>store.command(i,{type:'addRequirement',expectedRevision,title:CATALOG_REQUIREMENTS[0]});
@@ -85,4 +85,22 @@ test('J6C nominal and legacy collisions and missing registry membership fail clo
 test('J6C wrong environment and denied authority are blocked before storage',async()=>{
  const m=await prepared(),before=m.counts();assert.throws(()=>createIsolatedCatalogReleaseIO(m.deps,{...m.context,environmentType:'PRODUCTION'},qaEnv(m),{authorizeQa:async()=>true}),/CATALOG_RELEASE_HELD/);
  await assert.rejects(qaIO(m,async()=>false).open(),/CATALOG_RELEASE_HELD/);assert.deepEqual(m.counts(),before);
+});
+
+test('J6F separately authorized close after write authority withdrawal fences pending update',async()=>{
+ const m=await prepared();let allowed=true;const io=qaIO(m,async()=>allowed);await io.open();const store=qaStore(io);await add(store);
+ m.intercept(async()=>{allowed=false;await io.close();});
+ await assert.rejects(add(store,issue,1),/COMMIT_OUTCOME_UNKNOWN/);
+ assert.equal(m.stores[REVIEW].get(physicalKey).revision,'1');assert.equal(m.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.phase,'closed');
+});
+test('J6F close-only mode denies ordinary operations and closes despite historical control or receipt loss',async()=>{
+ const m=await prepared(),io=qaIO(m);await io.open();await add(qaStore(io));m.stores[JOB].delete(BOOTSTRAP_KEY);m.stores[JOB].set(NOMINAL,{revision:'1'});
+ const close=createIsolatedCatalogReleaseIO(m.deps,m.context,{...qaEnv(m),SCOPEPROOF_CATALOG_RELEASE_MODE:'close-qa'},{authorizeClose:async()=>true});
+ await assert.rejects(close.open(),/CATALOG_RELEASE_HELD/);await assert.rejects(close.get('review:123'),/CATALOG_RELEASE_HELD/);
+ assert.equal((await close.close()).phase,'closed');assert.equal((await close.close()).phase,'closed');assert.equal(m.stores[REVIEW].get(physicalKey).revision,'1');assert.ok(m.stores[JOB].has(NOMINAL));
+});
+test('J6F missing or denied close authority cannot access storage or alter frozen control',async()=>{
+ const m=await prepared(),before=m.counts();assert.throws(()=>createIsolatedCatalogReleaseIO(m.deps,m.context,qaEnv(m),{authorizeQa:async()=>true}),/CATALOG_RELEASE_HELD/);
+ await assert.rejects(qaIO(m,async()=>true,async()=>false).close(),/CATALOG_RELEASE_HELD/);assert.deepEqual(m.counts(),before);
+ const close=qaIO(m,async()=>false);assert.equal((await close.close()).phase,'closed');await assert.rejects(qaIO(m).open(),/CATALOG_RELEASE_HELD/);
 });
