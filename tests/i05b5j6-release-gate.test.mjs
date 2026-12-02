@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {APP_ID,BOOTSTRAP_KEY} from '../src/privacy/fresh-installation.js';
 import {CATALOG_RELEASE_CONTROL,prepareFrozenCatalogRelease} from '../src/privacy/catalog-release-gate.js';
+import {createIsolatedCatalogReleaseIO} from '../src/privacy/catalog-release-storage.js';
+import {createCatalogStore} from '../src/privacy/catalog-store.js';
+import {CATALOG_REQUIREMENTS,CATALOG_EVIDENCE} from '../src/privacy/catalog-candidate.js';
 const JOB='scopeproof-privacy-job',REVIEW='scopeproof-review',NOMINAL='privacy-control:v1:reviews',QA='catalog-qa:v1:control';
 const token='00000000-0000-4000-8000-000000000001',envId='00000000-0000-4000-8000-000000000002';
 function setup(id='00000000-0000-4000-8000-000000000003'){
@@ -12,7 +15,7 @@ function setup(id='00000000-0000-4000-8000-000000000003'){
  class Filter{conditions=[];and(k,v){this.conditions.push([k,v]);return this;}}
  const FilterConditions={equalTo:v=>({eq:v}),notExists:()=>({missing:true})};
  const query=map=>({index(){return this;},limit(){return this;},async getMany(){reads++;return {results:[...map.keys()].map(key=>({key})),...(paginated?{nextCursor:'next'}:{})};}});
- const kvs={entity(n){return {async get(k){reads++;return structuredClone(stores[n].get(k));},query:()=>query(stores[n])};},query:()=>query(ordinary),transact(){const ops=[];const b={check(k,o){ops.push({k,o});return b;},set(k,v,o){ops.push({k,v,o});return b;},async execute(){attempts++;await before();for(const {k,o} of ops){const row=stores[o.entityName].get(k);if(!o.conditions.conditions.every(([f,p])=>p.missing?row?.[f]===undefined:row?.[f]===p.eq))throw Error('conflict');}for(const {k,v,o} of ops)if(v!==undefined)stores[o.entityName].set(k,structuredClone(v));transactions++;if(lost)throw Error('lost response');}};return b;}};
+ const kvs={async get(k){reads++;return structuredClone(ordinary.get(k));},entity(n){return {async get(k){reads++;return structuredClone(stores[n].get(k));},query:()=>query(stores[n])};},query:()=>query(ordinary),transact(){const ops=[];const b={check(k,o){ops.push({k,o});return b;},set(k,v,o){ops.push({k,v,o});return b;},async execute(){attempts++;const hook=before;before=()=>{};await hook();for(const {k,o} of ops){const row=stores[o.entityName].get(k);if(!o.conditions.conditions.every(([f,p])=>p.missing?row?.[f]===undefined:row?.[f]===p.eq))throw Error('conflict');}for(const {k,v,o} of ops)if(v!==undefined)stores[o.entityName].set(k,structuredClone(v));transactions++;if(lost)throw Error('lost response');}};return b;}};
  const deps={kvs,Filter,FilterConditions};
  const run=(c=context,e=env,authorizeFresh=async()=>true)=>prepareFrozenCatalogRelease(deps,c,e,{authorizeFresh});
  return {context,env,stores,ordinary,deps,run,counts:()=>({reads,transactions,attempts}),intercept:fn=>{before=fn;},lose:()=>{lost=true;},paginate:()=>{paginated=true;}};
@@ -33,3 +36,53 @@ test('J6A withdrawn authority before transaction holds without writes',async()=>
 test('J6A receipt or historical control race fences preparation atomically',async()=>{for(const change of [m=>m.stores[JOB].get(BOOTSTRAP_KEY).token=envId,m=>m.stores[JOB].set(QA,{revision:'1',token,payload:{}})]){const m=setup();m.intercept(()=>change(m));assert.equal((await m.run()).status,'held');assert.equal(m.counts().transactions,0);assert.equal(m.stores[JOB].has(CATALOG_RELEASE_CONTROL),false);}});
 test('J6A exact lost response verified, duplicate invocation never overwrites',async()=>{const m=setup();m.lose();assert.equal((await m.run()).status,'prepared');const row=structuredClone(m.stores[JOB].get(CATALOG_RELEASE_CONTROL));assert.equal((await m.run()).status,'held');assert.deepEqual(m.stores[JOB].get(CATALOG_RELEASE_CONTROL),row);assert.equal(m.counts().attempts,1);});
 test('J6A unknown failures sanitized and post-commit authority loss leaves frozen control held',async()=>{const m=setup();m.intercept(()=>{throw Error('private identifier');});const r=await m.run();assert.equal(r.status,'held');assert.ok(!JSON.stringify(r).includes('private identifier'));const n=setup();let calls=0;assert.equal((await n.run(n.context,n.env,async()=>++calls<3)).status,'held');assert.equal(n.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.phase,'frozen');});
+const issue={id:'123',key:'ABC-1',projectId:'10',projectKey:'ABC'};
+const physicalKey='catalog-release:review:123';
+const qaEnv=m=>({...m.env,SCOPEPROOF_CATALOG_RELEASE_MODE:'isolated-qa'});
+const qaIO=(m,authorizeQa=async()=>true)=>createIsolatedCatalogReleaseIO(m.deps,m.context,qaEnv(m),{authorizeQa});
+const prepared=async()=>{const m=setup();assert.equal((await m.run()).status,'prepared');return m;};
+const qaStore=io=>createCatalogStore(io,{writeMode:'isolated-test',authorizeWrite:async()=>true});
+const add=(store,i=issue,expectedRevision=0)=>store.command(i,{type:'addRequirement',expectedRevision,title:CATALOG_REQUIREMENTS[0]});
+test('J6C frozen registry cannot serve writes; exact authorized opening and terminal close',async()=>{
+ const m=await prepared(),io=qaIO(m),store=qaStore(io);
+ await assert.rejects(add(store),/CATALOG_RELEASE_HELD/);assert.equal(m.stores[REVIEW].size,0);
+ assert.equal((await io.open()).phase,'qa-open');await add(store);assert.equal((await io.close()).phase,'closed');
+ await assert.rejects(io.open(),/CATALOG_RELEASE_HELD/);await assert.rejects(store.getReview(issue),/CATALOG_RELEASE_HELD/);
+ assert.equal(m.stores[REVIEW].get(physicalKey).revision,'1');
+});
+test('J6C composed catalog store retains approval, versioning, explicit reapproval and project listing',async()=>{
+ const m=await prepared(),io=qaIO(m),store=qaStore(io);await io.open();let r=(await add(store)).review;
+ const run=async(type,props={})=>{r=(await store.command(issue,{type,expectedRevision:r.revision,...props})).review;};
+ await run('addEvidence',{requirementId:'RQ-01',title:CATALOG_EVIDENCE[0],result:'passed'});await run('approve');
+ await run('publishVersion',{requirementId:'RQ-01',title:CATALOG_REQUIREMENTS[1]});
+ await run('addEvidence',{requirementId:'RQ-01',title:CATALOG_EVIDENCE[1],result:'passed'});await run('approve');
+ assert.equal(r.revision,6);assert.equal(r.approvals.length,2);assert.equal(r.evidence.length,2);
+ assert.deepEqual(await store.candidateKeys('10'),['ABC-1']);assert.deepEqual(await store.candidateKeys('11'),[]);
+ assert.deepEqual(m.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.keys,[physicalKey]);
+ assert.equal(m.stores[REVIEW].has('review:123'),false);
+});
+test('J6C isolated installations can hold identical logical issue ids without crossing storage',async()=>{
+ const a=await prepared(),b=setup('00000000-0000-4000-8000-000000000004');await b.run();
+ const ai=qaIO(a),bi=qaIO(b);await ai.open();await bi.open();await add(qaStore(ai));
+ assert.equal((await qaStore(bi).getReview(issue)).review.revision,0);await add(qaStore(bi));
+ assert.notEqual(a.stores[REVIEW].get(physicalKey).token,b.stores[REVIEW].get(physicalKey).token);
+});
+test('J6C concurrent creation atomically registers exactly one winner',async()=>{
+ const m=await prepared(),io=qaIO(m),store=qaStore(io);await io.open();
+ const results=await Promise.allSettled([add(store),add(store)]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.deepEqual(m.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.keys,[physicalKey]);
+});
+test('J6C close fences a prepared create and a prepared update',async()=>{
+ for(const update of [false,true]){const m=await prepared(),io=qaIO(m),store=qaStore(io);await io.open();if(update)await add(store);
+  m.intercept(()=>io.close());await assert.rejects(add(store,issue,update?1:0),/COMMIT_OUTCOME_UNKNOWN/);
+  assert.equal(m.stores[REVIEW].get(physicalKey)?.revision,update?'1':undefined);assert.equal(m.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.phase,'closed');}
+});
+test('J6C nominal and legacy collisions and missing registry membership fail closed',async()=>{
+ for(const mutate of [m=>m.stores[REVIEW].set('review:123',{}),m=>m.ordinary.set(physicalKey,{}),m=>m.stores[REVIEW].set(physicalKey,{})]){
+  const m=await prepared(),io=qaIO(m);await io.open();mutate(m);const before=m.counts().attempts;await assert.rejects(add(qaStore(io)),/CATALOG_RELEASE_HELD/);assert.equal(m.counts().attempts,before);
+ }
+});
+test('J6C wrong environment and denied authority are blocked before storage',async()=>{
+ const m=await prepared(),before=m.counts();assert.throws(()=>createIsolatedCatalogReleaseIO(m.deps,{...m.context,environmentType:'PRODUCTION'},qaEnv(m),{authorizeQa:async()=>true}),/CATALOG_RELEASE_HELD/);
+ await assert.rejects(qaIO(m,async()=>false).open(),/CATALOG_RELEASE_HELD/);assert.deepEqual(m.counts(),before);
+});
