@@ -104,3 +104,45 @@ test('J6F missing or denied close authority cannot access storage or alter froze
  await assert.rejects(qaIO(m,async()=>true,async()=>false).close(),/CATALOG_RELEASE_HELD/);assert.deepEqual(m.counts(),before);
  const close=qaIO(m,async()=>false);assert.equal((await close.close()).phase,'closed');await assert.rejects(qaIO(m).open(),/CATALOG_RELEASE_HELD/);
 });
+
+import { releaseQaSelected, releaseQaApproval, releaseQaConfig, runReleaseQaControl, createReleaseQaHandlers } from '../src/privacy/catalog-release-runtime.js';
+const hostedId='294197f8-5677-4346-b197-1661f63cc324';
+const hostedEnvId='4f7a092a-16b1-4ac7-a55f-d295a92b4754';
+function hosted(){
+ const m=setup(hostedId);m.context.environmentAri.environmentId=hostedEnvId;m.stores[JOB].get(BOOTSTRAP_KEY).payload.environmentId=hostedEnvId;
+ return m;
+}
+const hostEnv=(m,mode)=>({...m.env,SCOPEPROOF_CATALOG_RELEASE_MODE:mode,SCOPEPROOF_CATALOG_RELEASE_APPROVAL:releaseQaApproval(mode)});
+const control=(m,mode)=>runReleaseQaControl(m.deps,m.context,hostEnv(m,mode));
+test('J6K hosted authority exact installation, environment, approval, mode and no competing variables',async()=>{
+ const m=hosted(),e=hostEnv(m,'prepare');assert.equal(releaseQaConfig(m.context,e).mode,'prepare');
+ assert.equal(releaseQaSelected({SCOPEPROOF_CATALOG_RELEASE_APPROVAL:''}),true);assert.equal(releaseQaSelected({}),false);
+ for(const [c,env] of [[{...m.context,environmentType:'PRODUCTION'},e],[{...m.context,installationAri:setup().context.installationAri},e],[m.context,{...e,SCOPEPROOF_CATALOG_RELEASE_APPROVAL:'wrong'}],[m.context,{...e,SCOPEPROOF_J5_INSPECT:'x'}],[{...m.context,moduleKey:'other'},e]]){
+  assert.equal((await runReleaseQaControl(m.deps,c,env)).status,'held');
+ }
+ assert.deepEqual(m.counts(),{reads:0,transactions:0,attempts:0});
+});
+test('J6K hosted scheduled preparation, opening, observation and independent terminal close',async()=>{
+ const m=hosted();assert.equal((await control(m,'prepare')).status,'prepared');
+ assert.equal(m.stores[JOB].get(CATALOG_RELEASE_CONTROL).payload.phase,'frozen');
+ assert.throws(()=>createReleaseQaHandlers(m.deps,m.context,hostEnv(m,'prepare')),/CATALOG_RELEASE_BLOCKED/);
+ assert.equal((await control(m,'isolated-qa')).status,'open');const before=m.counts().transactions;
+ assert.equal((await control(m,'isolated-qa')).status,'open');assert.equal(m.counts().transactions,before);
+ assert.equal((await control(m,'close-qa')).status,'closed');assert.equal((await control(m,'isolated-qa')).status,'held');
+ assert.throws(()=>createReleaseQaHandlers(m.deps,m.context,hostEnv(m,'close-qa')),/CATALOG_RELEASE_BLOCKED/);
+});
+test('J6K hosted resolver authorizes acting user and exact synthetic target before persistence',async()=>{
+ const m=hosted();assert.equal((await control(m,'prepare')).status,'prepared');assert.equal((await control(m,'isolated-qa')).status,'open');
+ let key='KAN-1',id='10000',permitted=true;
+ const route=(parts,...values)=>parts.reduce((s,p,i)=>s+p+(values[i]??''),'');
+ const api={asUser:()=>({requestJira:async p=>({ok:true,json:async()=>p.includes('mypermissions')?{permissions:{EDIT_ISSUES:{havePermission:permitted}}}:{key,id,fields:{project:{id:'10000',key:'KAN'}}}})})};
+ const h=createReleaseQaHandlers({...m.deps,api,route},m.context,hostEnv(m,'isolated-qa'));
+ const req={context:{accountId:'synthetic-test'},payload:{issueKey:'KAN-1',command:{type:'addRequirement',expectedRevision:0,title:CATALOG_REQUIREMENTS[0]}}};
+ const before=m.counts().transactions;permitted=false;await assert.rejects(h.command(req),/EDIT_PERMISSION_REQUIRED/);permitted=true;
+ id='10001';await assert.rejects(h.command(req),/CATALOG_RELEASE_BLOCKED/);id='10000';
+ key='KAN-2';await assert.rejects(h.command({...req,payload:{...req.payload,issueKey:'KAN-2'}}),/CATALOG_RELEASE_BLOCKED/);key='KAN-1';
+ assert.equal(m.counts().transactions,before);
+ assert.equal((await h.command(req)).review.revision,1);
+ assert.equal((await h.getReview({context:req.context,payload:{issueKey:'KAN-1'}})).catalogMode,'staging-qa');
+ assert.equal(m.stores[REVIEW].has('catalog-release:review:10000'),true);
+});

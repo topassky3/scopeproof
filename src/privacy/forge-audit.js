@@ -19,10 +19,18 @@ import { readReviewForUse } from '../review-read.js';
 import { actorInventory } from './review-data.js';
 import { runCatalogQaControl } from './catalog-qa-runtime.js';
 import { runClosedCatalogInspection } from './catalog-lifecycle-inventory.js';
+import { releaseQaSelected, runReleaseQaControl } from './catalog-release-runtime.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  if(releaseQaSelected(process.env)){
+    try{
+      const result=await runReleaseQaControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
+      console.info('CATALOG_RELEASE_QA_CONTROL',result);
+      return {statusCode:result.status==='held'||result.status==='blocked'?500:204};
+    }catch{console.error('CATALOG_RELEASE_QA_CONTROL_FAILED');return {statusCode:500};}
+  }
   // Any explicit J5 request takes precedence and fails closed on conflicting modes.
   if(process.env.SCOPEPROOF_J5_INSPECT!==undefined){
     try{
