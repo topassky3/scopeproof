@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@forge/bridge';
 import { requestEvaluationAdmission } from './hosted-admission.js';
 import { EvaluationWorkspace } from './EvaluationWorkspace';
 
@@ -11,7 +10,7 @@ export function HostedEvaluationGate() {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    void requestEvaluationAdmission(invoke).then(allowed => {
+    void requestEvaluationAdmission(async (name: string, payload: Record<string, unknown>) => { const { invoke } = await import('@forge/bridge'); return invoke(name, payload); }).then(allowed => {
       if (active) setAdmission(allowed ? 'admitted' : 'denied');
     });
     return () => { active = false; };
