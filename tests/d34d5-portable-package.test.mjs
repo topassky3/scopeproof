@@ -19,6 +19,7 @@ test('Portable B4: hosted entry has no preview selection or original fallback',(
 test('Portable B4: package generator uses fresh directory and limited backend files',()=>{
  const pkg=JSON.parse(read('portable-host/backend.package.json'));
  assert.deepEqual(Object.keys(pkg.dependencies).sort(),['@forge/api','@forge/resolver']);
+ assert.deepEqual(pkg.overrides,{glob:'14.0.6',minimatch:'11.0.8'});
  const s=read('scripts/build-portable.mjs');
  assert.match(s,/mkdtemp/);assert.match(s,/configFile:false/);
  assert.match(s,/generateBundle/);assert.match(s,/PORTABLE_UNEXPECTED_MODULE/);
