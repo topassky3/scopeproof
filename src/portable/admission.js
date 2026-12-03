@@ -1,0 +1,47 @@
+// B2 candidate: no storage, no Jira writes, no user profile lookup.
+// Not wired to the original app or its manifest. Production remains denied.
+import { isDeepStrictEqual } from 'node:util';
+const originalApp='74c7ab33-fea7-4061-9ecc-1cd5a1b898dc';
+const deny=()=>{throw Error('PORTABLE_ACCESS_DENIED');};
+const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const numeric=v=>typeof v==='string'&&/^[0-9]{1,48}$/.test(v);
+function binding(runtime,request){
+ const type=runtime?.environmentType;
+ const app=runtime?.appAri?.appId,installation=runtime?.installationAri?.installationId,environment=runtime?.environmentAri?.environmentId;
+ if(!['DEVELOPMENT','STAGING'].includes(type)||!['portable-issue','portable-resolver'].includes(runtime?.moduleKey)||
+  !uuid(app)||app===originalApp||runtime.appAri.toString()!=='ari:cloud:ecosystem::app/'+app||
+  !uuid(installation)||runtime.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installation||!uuid(environment))deny();
+ const {payload,context}=request??{};
+ if(!payload||Object.getPrototypeOf(payload)!==Object.prototype||Reflect.ownKeys(payload).length!==0||
+  typeof context?.accountId!=='string'||!context.accountId.trim()||context.accountType!=='licensed'||
+  context.environmentType!==type||context.environmentId!==environment)deny();
+ const ext=context.extension;
+ const issue={id:ext?.issue?.id,key:ext?.issue?.key,projectId:ext?.project?.id,projectKey:ext?.project?.key};
+ if(ext?.type!=='jira:issuePanel'||!numeric(issue.id)||!numeric(issue.projectId)||
+  typeof issue.projectKey!=='string'||!/^[A-Z][A-Z0-9_]{0,63}$/.test(issue.projectKey)||
+  typeof issue.key!=='string'||!issue.key.startsWith(issue.projectKey+'-')||
+  !numeric(issue.key.slice(issue.projectKey.length+1)))deny();
+ return {app,installation,environment,type,module:runtime.moduleKey,account:context.accountId,issue};
+}
+export async function admitPortableIssue({api,route,getContext},request){
+ try{
+  const initial=binding(getContext(),request);
+  const check=()=>{if(!isDeepStrictEqual(initial,binding(getContext(),request)))deny();};
+  const {issue}=initial;
+  // Explicit acting-user GET; only project field requested.
+  const response=await api.asUser().requestJira(route`/rest/api/3/issue/${issue.id}?fields=project`,{method:'GET'});
+  if(!response.ok)deny();
+  const data=await response.json();
+  if(data?.id!==issue.id||data?.key!==issue.key||data?.fields?.project?.id!==issue.projectId||
+   data?.fields?.project?.key!==issue.projectKey)deny();
+  check();
+  const permission=await api.asUser().requestJira(route`/rest/api/3/mypermissions?issueId=${issue.id}&permissions=BROWSE_PROJECTS,EDIT_ISSUES`,{method:'GET'});
+  if(!permission.ok)deny();
+  const p=(await permission.json())?.permissions;
+  if(p?.BROWSE_PROJECTS?.havePermission!==true||p?.EDIT_ISSUES?.havePermission!==true)deny();
+  check();
+  // No account, app, installation, summary or profile in returned capability.
+  // This is a point-in-time check, not a continuing authorization or approval.
+  return {schema:1,mode:'portable-review',issue:{...issue},jiraWrites:false,persistence:false};
+ }catch{return deny();}
+}
