@@ -290,3 +290,80 @@ test('Verified recovery: backward clock before or after absence verification can
  assert.deepEqual(await recoverVerifiedRemediation(m.deps,recoveryOpts),{status:'acknowledged',phase:'idle'});
  assert.equal((await m.control.read()).payload.phase,'maintenance');
 });
+
+
+// D3.4B: offline composition only. Each mock owns isolated installation
+// storage. These tests document the current boundary; they do not grant
+// reporting authority or establish the platform's actual reporting scope.
+test('D3.4B: separate installation journals do not provide app-wide exclusion',async()=>{
+ const a=await setup(),b=await setup();
+ await a.store.command(issue(1),cmd(0),'synthetic:shared');
+ await b.store.command(issue(1),cmd(0),'synthetic:shared');
+ const sends=[];
+ const options=label=>operationalOpts(createPublicReportTransport({
+  trustAbsentCycle:true, // synthetic response contract, never a live default
+  request:async batch=>{
+   sends.push({label,ids:batch.map(x=>x.accountId)});
+   return {status:204,headers:{get:()=>null}};
+  }
+ }));
+ const results=await Promise.all([runOperationalCycle(a.deps,options('a')),runOperationalCycle(b.deps,options('b'))]);
+ assert.deepEqual(results.map(r=>r.status),['complete','complete']);
+ assert.deepEqual(sends.sort((x,y)=>x.label.localeCompare(y.label)),[
+  {label:'a',ids:['synthetic:shared']},{label:'b',ids:['synthetic:shared']}
+ ]);
+ // Each installation prevents its own early repeat, not a peer's first send.
+ await runOperationalCycle(a.deps,options('a'));
+ await runOperationalCycle(b.deps,options('b'));
+ assert.equal(sends.length,2);
+});
+test('D3.4B: verified synthetic 429 deadline survives a full cycle and prevents early repeat',async()=>{
+ const m=await setup();
+ await m.store.command(issue(1),cmd(0),'synthetic:a');
+ let now=OPERATIONAL_TEST_TIME,calls=0;
+ const report=createPublicReportTransport({trustAbsentCycle:true,request:async()=>{
+  calls++;
+  if(calls===1){now+=2000;return {status:429,headers:{get:name=>name==='Retry-After'?'60':null}};}
+  return {status:204,headers:{get:()=>null}};
+ }});
+ const opts={...operationalOpts(report),clock:()=>now};
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'complete');
+ assert.equal((await m.control.read()).payload.phase,'open');
+ const deadline=OPERATIONAL_TEST_TIME+62000;
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.notBefore,deadline);
+ now=deadline-1;
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'complete');
+ assert.equal(calls,1);
+ now=deadline;
+ const result=await runOperationalCycle(m.deps,opts);
+ assert.equal(result.status,'complete');assert.equal(result.reported,1);assert.equal(calls,2);
+ assert.equal((await m.control.read()).payload.phase,'open');
+});
+test('D3.4B: denied installation completeness never creates a reporting journal or sends',async()=>{
+ const m=await setup();
+ await m.store.command(issue(1),cmd(0),'synthetic:a');
+ const before=structuredClone([...m.stores[REVIEW]]);
+ let calls=0,seen=[];
+ const opts={...operationalOpts(async()=>{calls++;throw Error('unexpected send');}),
+  authorize:async stage=>{seen.push(stage);return stage!=='inventory-complete';}};
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');
+ assert.ok(seen.includes('inventory-complete'));
+ assert.equal(calls,0);
+ assert.equal(m.stores[JOB].has(SCHEDULE_JOB_KEY),false);
+ assert.deepEqual([...m.stores[REVIEW]],before);
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+});
+test('D3.4B: withdrawn reporting authority after inventory holds the durable claim without network',async()=>{
+ const m=await setup();
+ await m.store.command(issue(1),cmd(0),'synthetic:a');
+ let calls=0;
+ const before=structuredClone([...m.stores[REVIEW]]);
+ const opts={...operationalOpts(async()=>{calls++;throw Error('unexpected send');}),authorize:async stage=>stage!=='report'};
+ assert.equal((await runOperationalCycle(m.deps,opts)).status,'held');
+ assert.equal(calls,0);
+ assert.equal(m.stores[JOB].get(SCHEDULE_JOB_KEY).payload.phase,'sending');
+ assert.deepEqual([...m.stores[REVIEW]],before);
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+ assert.equal((await runOperationalCycle(m.deps,operationalOpts(async()=>{calls++;}))).status,'held');
+ assert.equal(calls,0);
+});
