@@ -1,0 +1,8 @@
+{
+  "name": "scopeproof-portable",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {"node": ">=22.23.4"},
+  "dependencies": {"@forge/api": "8.4.0", "@forge/resolver": "2.0.2"}
+}
