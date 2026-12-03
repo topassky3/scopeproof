@@ -1,16 +1,17 @@
 // B2 candidate: no storage, no Jira writes, no user profile lookup.
-// Not wired to the original app or its manifest. Production remains denied.
+// Not wired to the original app or its manifest. Only the registered development environment is admitted.
 import { isDeepStrictEqual } from 'node:util';
-const originalApp='74c7ab33-fea7-4061-9ecc-1cd5a1b898dc';
+const portableApp='fd221aba-60e8-4fd4-adcb-60945734e765';
+const developmentEnvironment='24272123-a350-4a18-bf26-d80416888fa8';
 const deny=()=>{throw Error('PORTABLE_ACCESS_DENIED');};
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const numeric=v=>typeof v==='string'&&/^[0-9]{1,48}$/.test(v);
 function binding(runtime,request){
  const type=runtime?.environmentType;
  const app=runtime?.appAri?.appId,installation=runtime?.installationAri?.installationId,environment=runtime?.environmentAri?.environmentId;
- if(!['DEVELOPMENT','STAGING'].includes(type)||!['portable-issue','portable-resolver'].includes(runtime?.moduleKey)||
-  !uuid(app)||app===originalApp||runtime.appAri.toString()!=='ari:cloud:ecosystem::app/'+app||
-  !uuid(installation)||runtime.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installation||!uuid(environment))deny();
+ if(type!=='DEVELOPMENT'||!['portable-issue','portable-resolver'].includes(runtime?.moduleKey)||
+  app!==portableApp||runtime.appAri.toString()!=='ari:cloud:ecosystem::app/'+app||
+  !uuid(installation)||runtime.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installation||environment!==developmentEnvironment)deny();
  const {payload,context}=request??{};
  if(!payload||Object.getPrototypeOf(payload)!==Object.prototype||Reflect.ownKeys(payload).length!==0||
   typeof context?.accountId!=='string'||!context.accountId.trim()||context.accountType!=='licensed'||

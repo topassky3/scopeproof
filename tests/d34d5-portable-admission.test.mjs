@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {admitPortableIssue} from '../src/portable/admission.js';
 import {createPortableReviewSession} from '../src/portable/review-session.js';
-const app='11111111-1111-4111-8111-111111111111',installation='22222222-2222-4222-8222-222222222222',environment='33333333-3333-4333-8333-333333333333';
+const app='fd221aba-60e8-4fd4-adcb-60945734e765',installation='22222222-2222-4222-8222-222222222222',environment='24272123-a350-4a18-bf26-d80416888fa8';
 const originalApp='74c7ab33-fea7-4061-9ecc-1cd5a1b898dc';
 function fixture(){
  const runtime={environmentType:'DEVELOPMENT',moduleKey:'portable-resolver',appAri:{appId:app,toString(){return 'ari:cloud:ecosystem::app/'+this.appId}},installationAri:{installationId:installation,toString(){return 'ari:cloud:ecosystem::installation/'+this.installationId}},environmentAri:{environmentId:environment}};
@@ -48,8 +48,8 @@ test('Portable B2: changed account, issue or installation during awaits cannot g
   await denied(f);assert.equal(f.calls.length,index+1);
  }
 });
-test('Portable B2: staging distinct app and issue admitted; no fixed demo binding',async()=>{
- const f=fixture();f.runtime.environmentType='STAGING';f.request.context.environmentType='STAGING';
+test('Portable B2: registered development admits another issue; no fixed demo binding',async()=>{
+ const f=fixture();
  f.request.context.extension.issue={id:'89',key:'QA-17'};
  f.responses[0].json=async()=>({id:'89',key:'QA-17',fields:{project:{id:'3',key:'QA'}}});
  const out=await f.run();assert.equal(out.issue.id,'89');assert.equal(out.issue.key,'QA-17');
@@ -60,4 +60,10 @@ test('Portable B2: independent resolver entry not wired into original runtime',(
  assert.match(entry,/resolver\.define\('portableAdmission'/);
  assert.doesNotMatch(entry+admission,/\bkvs\b|asApp\(|\.set\(|\.delete\(|console\./);
  assert.doesNotMatch(read('manifest.yml')+read('src/index.js'),/portableAdmission|portable\/resolver/);
+});
+
+test('Portable B5: other well-formed app, development environment and staging denied before Jira',async()=>{
+ for(const modify of [f=>f.runtime.appAri.appId='11111111-1111-4111-8111-111111111111',f=>{f.runtime.environmentAri.environmentId='33333333-3333-4333-8333-333333333333';f.request.context.environmentId=f.runtime.environmentAri.environmentId},f=>{f.runtime.environmentType='STAGING';f.request.context.environmentType='STAGING';f.runtime.environmentAri.environmentId='b0e8bd25-2a61-4a8b-af19-b4cd9c678ede';f.request.context.environmentId=f.runtime.environmentAri.environmentId}]){
+  const f=fixture();modify(f);await denied(f);assert.equal(f.calls.length,0);
+ }
 });

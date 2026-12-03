@@ -3,6 +3,7 @@ modules:
   jira:issuePanel:
     - key: portable-issue
       title: ScopeProof Portable
+      icon: resource:portable-ui;icons/scopeproof.svg
       resource: portable-ui
       resolver:
         function: portable-resolver

@@ -6,6 +6,8 @@ import {buildPortablePdf} from '../src/portable/portable-report.js';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Portable B4: manifest template has one issue panel, read scope and no registration',()=>{
  const m=read('portable-host/manifest.template.yml');
+ assert.match(m,/icon: resource:portable-ui;icons\/scopeproof\.svg/);
+ assert.match(read('portable-host/public/icons/scopeproof.svg'),/<svg\b/);
  assert.match(m,/jira:issuePanel:/);assert.match(m,/handler: portable\/resolver\.handler/);
  assert.match(m,/scopes:\s*\n\s*- read:jira-work\s*\napp:/);
  assert.doesNotMatch(m,/storage:|storage:app|report:personal-data|read:jira-user|scheduledTrigger:|\n\s+id:|\bremotes:|\bexternal:/);
