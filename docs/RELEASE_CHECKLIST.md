@@ -1,27 +1,27 @@
-# ScopeProof — I05B.4D release checklist
+# ScopeProof — release checklist (I05B.4D / D3.3D)
 
-> DRAFT — NOT EFFECTIVE — owner approval and operational readiness pending. Candidate source: `dd1ba777425d350d3afdb31987a44fc1b11021ca` (2026-11-30). Do not publish as an effective notice until the release checklist is satisfied.
+> DRAFT — NOT EFFECTIVE — owner approval and operational readiness pending. Validated runtime candidate: `d52c9a6b261f096c3aaeffea74d3619812f54620` (2026-12-03). Prior draft baseline: `dd1ba777425d350d3afdb31987a44fc1b11021ca` (2026-11-30). This documentation-only update is not a new deployed runtime. Do not publish as an effective notice until the release checklist is satisfied.
 
 **Decision: NO-GO for external distribution.** Documentation readiness is not operational compliance. Record date, reviewer and evidence for each gate; no checkbox is an authorization by itself.
 
 | Gate | Required evidence | State |
 |---|---|---|
-| Source baseline | Exact base commit, 496/496 local tests, build/lint; record candidate commit and current CI/audit | Base observed; new validation pending |
+| Source baseline | Exact candidate commit, 681/681 local tests, build/lint, CI run 47154628827; fresh dependency audit and final candidate validation still required | PARTIAL — runtime baseline verified |
 | Provider and contacts | Provider and designated support/privacy email supplied; verify roles, basis, required contact details, channel monitoring, applicable law and complaint routes | PARTIAL |
 | Policy approval | Finalize terms, notices and retention rule, publish accessible URLs, verify console links | OPEN |
 | Attribution | Owner selected named attribution on 2026-11-30; no exemption inferred; live reporting and rights remain open | DECISION RECORDED |
 | Inventory | Authorized dev installation, exact installed version, complete scope proof, residual and historic copies | OPEN |
 | Maintenance | Verified quiescence and no bypass writers, registry and conditional writes tested in cloud | OPEN |
 | Rights | Working authorized channel and verified treatment across CES/KVS, text, journals, exports and other copies | OPEN |
-| Reporting | Supported cycle/retry semantics and recurring operational path, remediation and recovery proven | OPEN |
+| Reporting | Supported cycle/retry semantics and recurring operational path, remediation and recovery proven; support case ECOSYS-169321 submitted | OPEN — technical clarification pending at last confirmation |
 | Retention | Owner selected 30-day post-evaluation target and provisional history preservation; actual disposal workflow, exceptions and authorization pending | PARTIAL |
-| Jira QA | Two authorized test accounts, denied access, concurrent writes, revalidation, history, reports, mobile and keyboard; stale exports tested | OPEN |
+| Jira QA | Ordinary read-only candidate validated in development; frozen create rejection and post-attempt snapshot observed. Two authorized test accounts, denied access, concurrent writes, real revalidation, mobile/keyboard and stale exports still require final-candidate acceptance | PARTIAL — see D3.3D record |
 | Production | Explicit owner approval, exact version, scopes, safe configuration, rollback plan | OPEN |
 | Independent install | External site administrator, Jira-only sharing, exact version and workflow validated | OPEN |
 | Submission | Current official rules, video, install link, synthetic demo and submission receipt | OPEN |
 
-## Next practical action: platform clarification
-Prepare a private Developer and Marketplace Support ticket (do not send it automatically):
+## Platform clarification — historical ticket preparation
+The private Developer and Marketplace Support request was submitted on 2026-12-03 (ECOSYS-169321). Receipt was confirmed; technical guidance was not yet available at last confirmation. No duplicate request is needed. The original preparation text is retained below for traceability:
 
 Subject: Forge Privacy API — supported report cycle and rate-limit handling
 
@@ -45,3 +45,37 @@ Forge lint: PASS.
 No functional changes or deployment.
 Policies pending approval.
 Public distribution remains NO-GO.
+
+
+## D3.3D — candidate evidence record (2026-12-03)
+
+**Decision remains NO-GO for external distribution.** This record consolidates developer-executed QA and reviewed outputs, not an independent security certification or a production authorization.
+
+| Evidence | Observed result | Boundary |
+|---|---|---|
+| Runtime source | `d52c9a6b261f096c3aaeffea74d3619812f54620`, branch `feat/scopeproof-v1-release-candidate` | One-file Forge Bridge loading fix relative to `d49ccf6bec237f14859dd708fbcadb3914ce98f4`; no change to authorization semantics |
+| Local validation | 681/681 tests, 0 failures, ordinary build 8.54 s, Forge lint clean | Test output precedes the commit; diff verified at commit |
+| Remote CI | [47154628827](https://github.com/topassky3/scopeproof/actions/runs/47154628827), success | npm run check; not a fresh dependency audit |
+| Development deployment | 4.23.0, ordinary build 8.11 s, lint clean | Forge reported Runs on Atlassian eligibility, not certification |
+| Development configuration | named attribution, privacy disabled, write mode frozen; fixture installation variable removed before deployment | Controlled QA only; operational reporting not enabled |
+| Staging | Last known deployment 2.33.0; synthetic evaluation admission withdrawn, frozen/disabled settings observed | Not reopened during D3.3C; exact close authority not reverified in this phase |
+| SPS-1 ordinary read | Seven views coherent; revision 1, one mandatory requirement RQ-01 v1, coverage 0/1, two required operations, one historical event, no evidence or decisions | Developer observed same revision after reload; development issue panel identified in screenshot |
+| SPS-2 negative write | Initial revision 0; create attempt rejected with PRIVACY_RUNTIME_WRITE_BLOCKED | One attempted create, mandatory checkbox selected; not exhaustive mutation-path or storage-side proof |
+| SPS-2 post-attempt exports | PDF and minimized JSON at revision 0, pending; zero requirements, evidence, decisions and audit events; coverage N/A | Developer supplied exported snapshots; not an independent storage scan or proof of absence of auxiliary writes |
+| Earlier synthetic evaluation | D2C workflow reached revision 10, 3/3 satisfied, explicit reapproval, PDF/JSON exports; admission subsequently closed | Separate synthetic evaluation, not ordinary production persistence or real approval |
+
+Export evidence retained by developer (not committed here):
+- `scopeproof-SPS-2-r0.pdf`, generated 2026-12-03T17:24:44.428Z, one page, issue/revision present.
+- `scopeproof-minimized-r0.json`, generated 2026-12-03T17:24:47.645Z, schemaVersion 2, report-local references, empty review arrays, null coverage percentage and minimum actions.
+- The PDF diagnostic schema label v1 and JSON report-intelligence schema v2 are a documentation/schema clarification item; no discrepancy in the observed empty-state indicators.
+- Minimized export is not anonymization. PDF free text and identifiers in permitted fields may contain sensitive material. Do not attach raw exports or personal details to public release evidence.
+
+### Remaining release gates
+
+- Platform support case: verify actual technical response against supported behavior; do not infer clearance from acknowledgment.
+- Privacy: complete inventory and historical/residual copy coverage, verified maintenance and authorized rights workflows, operational reporting and recovery, retention and policy approval.
+- Runtime: no production writes authorized by this candidate. Define and validate an explicitly authorized release path; ordinary frozen QA is not a writable product acceptance test.
+- QA: final-candidate acceptance with authorized accounts, persistence/concurrency, denied access, exports and accessibility; specific earlier SPS-2 staging issue-panel isolation observation remains incomplete. Do not reopen closed authority solely to recreate that observation.
+- Distribution and submission: explicit owner GO, final policies/contacts, independent install, current rules, video and submission receipt.
+
+Next: evaluate the supported privacy and release architecture while preserving the frozen development configuration and closed staging. No new deployment, data deletion, reporting activation, or sharing is authorized by this record.
