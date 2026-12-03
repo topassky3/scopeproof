@@ -1,0 +1,22 @@
+# Unregistered candidate. Do not deploy this template.
+modules:
+  jira:issuePanel:
+    - key: portable-issue
+      title: ScopeProof Portable
+      resource: portable-ui
+      resolver:
+        function: portable-resolver
+  function:
+    - key: portable-resolver
+      handler: portable/resolver.handler
+resources:
+  - key: portable-ui
+    path: dist
+permissions:
+  scopes:
+    - read:jira-work
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
