@@ -9,6 +9,7 @@ import { assertRuntimeWriteAllowed } from './privacy/runtime-write-gate.js';
 import { createCatalogQaHandlers } from './privacy/catalog-qa-runtime.js';
 import { releaseQaSelected, createReleaseQaHandlers } from './privacy/catalog-release-runtime.js';
 import { judgeModeSelected, createJudgeRuntimeHandlers } from './privacy/judge-runtime.js';
+import { admitEvaluation } from './privacy/evaluation-admission.js';
 
 // Forge's ESM bundler can expose the CommonJS resolver as a namespace object.
 // Unwrap its default export before constructing it (Node/Forge interop).
@@ -91,4 +92,6 @@ resolver.define('listReviews', async ({payload}) => {
   return rows;
 });
 }
+// Read-only synthetic admission is separate from all historical routes.
+resolver.define('evaluationAdmission', request => admitEvaluation({api, route, getContext:getAppContext, getEnv:()=>process.env}, request));
 export const handler = resolver.getDefinitions();
