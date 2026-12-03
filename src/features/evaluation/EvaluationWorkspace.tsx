@@ -16,7 +16,7 @@ import './evaluation.css';
 type Editor = { mode: EditorMode; target: string; revision: number };
 
 /** A simulation, not a Jira authorization or persistence boundary. */
-export function EvaluationWorkspace() {
+export function EvaluationWorkspace({ hosted = false }: { hosted?: boolean } = {}) {
   const [session, setSession] = useState(() => createEvaluationSession());
   const [review, setReview] = useState(() => session.read() as ReviewData);
   const [page, setPage] = useState<PageId>('Overview');
@@ -84,7 +84,7 @@ export function EvaluationWorkspace() {
   const choices = editor?.mode === 'reject' ? CATALOG_REJECTION_NOTES : editor?.mode === 'evidence' ? CATALOG_EVIDENCE : CATALOG_REQUIREMENTS;
   return <AppShell active={page} onNavigate={p => { setPage(p); setEditor(null); }} projectKey="DEMO" preview={false}>
     <PageHeader active={page} projectKey="DEMO" actions={<button type="button" disabled={exporting} onClick={reset}>Reset synthetic session</button>}/>
-    <div className="sp-evaluation-banner" role="note"><strong>{EVALUATION_NOTICE}</strong><p>Local evaluation preview. DEMO-1 is fictional. No Jira issue is accessed or modified. State is held in this view only; reset or reload starts a new session. Downloads remain on your device.</p></div>
+    <div className="sp-evaluation-banner" role="note"><strong>{EVALUATION_NOTICE}</strong><p>{hosted ? 'Jira-hosted synthetic evaluation. Jira issue metadata and permissions were checked for entry only. DEMO-1 is fictional, not linked to that issue. No Jira issue is modified.' : 'Local evaluation preview. DEMO-1 is fictional. No Jira issue is accessed or modified.'} State is held in this view only; reset or reload starts a new session. Downloads remain on your device.</p></div>
     {error && <p role="alert" className="error">{error}</p>}
     <p>DEMO-1 · Revision {review.revision}/{SESSION_MAX_REVISIONS} · <strong>{summary.status}</strong> (simulated)</p>
     {capped && <p role="status">Session limit reached. Export the synthetic result or reset.</p>}
