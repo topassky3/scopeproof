@@ -6,19 +6,19 @@
 
 | Gate | Required evidence | State |
 |---|---|---|
-| Source baseline | Exact candidate commit, 681/681 local tests, build/lint, CI run 47154628827; fresh dependency audit and final candidate validation still required | PARTIAL — runtime baseline verified |
-| Provider and contacts | Provider and designated support/privacy email supplied; verify roles, basis, required contact details, channel monitoring, applicable law and complaint routes | PARTIAL |
+| Source baseline | Runtime d52c9a6; test/documentation baseline cf0d4de: 689/689 local tests, build/lint, CI 47182768609; prior dependency audit 0 vulnerabilities; final changed runtime must be revalidated | PARTIAL — current baseline verified |
+| Provider and contacts | Designated mailbox internal receipt/reply verified; external delivery, ongoing monitoring, backup/escalation, roles, basis, contact details and complaint routes still open | PARTIAL — internal rehearsal passed |
 | Policy approval | Finalize terms, notices and retention rule, publish accessible URLs, verify console links | OPEN |
 | Attribution | Owner selected named attribution on 2026-11-30; no exemption inferred; live reporting and rights remain open | DECISION RECORDED |
 | Inventory | Authorized dev installation, exact installed version, complete scope proof, residual and historic copies | OPEN |
 | Maintenance | Verified quiescence and no bypass writers, registry and conditional writes tested in cloud | OPEN |
-| Rights | Working authorized channel and verified treatment across CES/KVS, text, journals, exports and other copies | OPEN |
+| Rights | Internal intake acknowledgment and offline adapter composition verified; external channel and authorized treatment across CES/KVS, text, journals, exports and other copies remain open | PARTIAL — not live rights completion |
 | Reporting | Supported cycle/retry semantics and recurring operational path, remediation and recovery proven; support case ECOSYS-169321 submitted | OPEN — technical clarification pending at last confirmation |
 | Retention | Owner selected 30-day post-evaluation target and provisional history preservation; actual disposal workflow, exceptions and authorization pending | PARTIAL |
 | Jira QA | Ordinary read-only candidate validated in development; frozen create rejection and post-attempt snapshot observed. Two authorized test accounts, denied access, concurrent writes, real revalidation, mobile/keyboard and stale exports still require final-candidate acceptance | PARTIAL — see D3.3D record |
 | Production | Explicit owner approval, exact version, scopes, safe configuration, rollback plan | OPEN |
 | Independent install | External site administrator, Jira-only sharing, exact version and workflow validated | OPEN |
-| Submission | Current official rules, video, install link, synthetic demo and submission receipt | OPEN |
+| Submission | Official rules reviewed 2026-12-03; working judge installation, English materials or translation, public YouTube video, instructions, category and submission receipt pending | PARTIAL — requirements identified |
 
 ## Platform clarification — historical ticket preparation
 The private Developer and Marketplace Support request was submitted on 2026-12-03 (ECOSYS-169321). Receipt was confirmed; technical guidance was not yet available at last confirmation. No duplicate request is needed. The original preparation text is retained below for traceability:
@@ -79,3 +79,14 @@ Export evidence retained by developer (not committed here):
 - Distribution and submission: explicit owner GO, final policies/contacts, independent install, current rules, video and submission receipt.
 
 Next: evaluate the supported privacy and release architecture while preserving the frozen development configuration and closed staging. No new deployment, data deletion, reporting activation, or sharing is authorized by this record.
+
+
+## D3.4D — acceptance evidence (2026-12-03)
+
+- D3.4B: 4/4 targeted; 685/685 full tests; build 8.93 s; lint clean; CI 47181695530 success.
+- D3.4C: 4/4 targeted; 689/689 full tests, zero failures/skips; tests 4.18 s, build 9.85 s; lint clean; CI [47182768609](https://github.com/topassky3/scopeproof/actions/runs/47182768609) success at `cf0d4de4e0ece95c1cffeee331941cd602f5a6f4`. Existing PDF chunk-size and CLI update warnings remain nonblocking for this observed build.
+- D3.4D.1/.2: synthetic case QA-RIGHTS-001 received and acknowledged in the same mailbox and thread. Message timestamps 14:21:12 and 14:22:04 Colombia time, 52 seconds apart. Both observed in Inbox and Sent. This is a self-mail rehearsal, not an externally measured service-level guarantee. No real data-subject request or data processing was authorized. Do not commit message bodies, mailbox identifiers or private links.
+- D3.4D.3: operator responsibilities: owner confirms monitored channel, private verification and case handling, deadline/escalation review, authorized scope and retention disposition. External delivery and response, ongoing monitoring, availability/backup and applicable legal assessment remain unverified. No effective policy approved.
+- D3.4D.4: see D3.4D-RELEASE-ACCEPTANCE.md for the proposed final gate matrix. No live reporting or writable production route is authorized.
+
+Latest mailbox check for ECOSYS-169321 found acknowledgment only; portal may contain updates not delivered by email. Preserve development freeze and closed staging. No new release authorization.
