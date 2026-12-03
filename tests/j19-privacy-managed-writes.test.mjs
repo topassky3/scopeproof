@@ -10,6 +10,8 @@ import {SCHEDULE_JOB_KEY} from '../src/privacy/forge-journal.js';
 import {createManagedWrites,CONTROL_KEY} from '../src/privacy/managed-writes.js';
 import {createCesAdapter} from '../src/ces-adapter.js';
 import {createReviewStore} from '../src/review-store.js';
+import {runHistoricalRights,createHistoricalRightsAdapter} from '../src/privacy/historical-rights.js';
+import {summarize} from '../src/domain.js';
 const REVIEW='scopeproof-review',JOB='scopeproof-privacy-job';
 const issue=i=>({id:String(i),key:'QA-'+i,summary:'Synthetic',projectId:'42',projectKey:'QA'});
 const cmd=r=>({type:'addRequirement',expectedRevision:r,title:'Synthetic'});
@@ -366,4 +368,85 @@ test('D3.4B: withdrawn reporting authority after inventory holds the durable cla
  assert.equal((await m.control.read()).payload.phase,'maintenance');
  assert.equal((await runOperationalCycle(m.deps,operationalOpts(async()=>{calls++;}))).status,'held');
  assert.equal(calls,0);
+});
+
+
+// D3.4C: exercise the actual historical-rights adapter and its transaction
+// fence with isolated in-memory Forge substitutes. All authority and identity
+// inputs are synthetic; no live intake, network or storage is authorized.
+const rightsTarget='synthetic:rights-a';
+const rightsOther='synthetic:rights-b';
+async function rightsFixture(){
+ const m=await setup();
+ for(const id of [1,2]){
+  const i=issue(id);
+  await m.store.command(i,cmd(0),rightsTarget);
+  await m.store.command(i,{type:'addEvidence',expectedRevision:1,requirementId:'RQ-01',title:'Synthetic evidence',result:'passed'},rightsOther);
+  await m.store.command(i,{type:'approve',expectedRevision:2,note:'Synthetic approval'},rightsTarget);
+ }
+ const owner=await m.control.beginMaintenance();
+ return {...m,owner};
+}
+const rightsSnapshot=m=>structuredClone({reviews:[...m.stores[REVIEW]],jobs:[...m.stores[JOB]],legacy:[...m.legacy]});
+function rightsAdapter(m,kind,overrides={}){
+ return createHistoricalRightsAdapter(m.deps,{
+  authorize:async(t,stage,o)=>t.accountId===rightsTarget&&t.kind===kind&&o.token===m.owner.token,
+  verifyOtherCopies:async(t,stage,o)=>t.accountId===rightsTarget&&t.kind===kind&&o.token===m.owner.token,
+  ...overrides
+ });
+}
+test('D3.4C: composed historical access returns only a limited draft without storage mutations',async()=>{
+ const m=await rightsFixture(),before=rightsSnapshot(m);
+ const out=await runHistoricalRights(rightsAdapter(m,'access'),{kind:'access',accountId:rightsTarget});
+ assert.equal(out.status,'structured-access-ready');
+ assert.equal(out.records.length,2);
+ assert.ok(out.records.every(r=>r.observations.length===4));
+ assert.equal(out.verifiedWrites,0);assert.equal(out.rightsComplete,false);assert.equal(out.releaseReady,false);
+ for(const value of [rightsTarget,rightsOther,'Synthetic','QA-1','QA-2'])assert.ok(!JSON.stringify(out).includes(value));
+ assert.deepEqual(rightsSnapshot(m),before);
+ const denied=await runHistoricalRights(rightsAdapter(m,'access'),{kind:'access',accountId:rightsOther});
+ assert.equal(denied.status,'blocked');assert.deepEqual(rightsSnapshot(m),before);
+});
+test('D3.4C: composed erasure retains approval semantics, other actor and isolated peer; never closes rights',async()=>{
+ const a=await rightsFixture(),b=await rightsFixture(),peer=rightsSnapshot(b);
+ const before=rightsSnapshot(a);
+ const out=await runHistoricalRights(rightsAdapter(a,'erase'),{kind:'erase',accountId:rightsTarget});
+ assert.equal(out.status,'structured-remediation-verified');assert.equal(out.verifiedWrites,2);
+ assert.equal(out.rightsComplete,false);assert.equal(out.releaseReady,false);
+ for(const [key,old] of before.reviews){
+  const row=a.stores[REVIEW].get(key);
+  assert.ok(!JSON.stringify(row).includes(rightsTarget));
+  assert.ok(JSON.stringify(row).includes(rightsOther));
+  assert.deepEqual(row.review.approvals[0].snapshot,old.review.approvals[0].snapshot);
+  assert.deepEqual(row.review.evidence,old.review.evidence);
+  assert.equal(summarize(row.review).status,'approved');
+ }
+ assert.deepEqual([...a.stores[JOB]],before.jobs);
+ assert.equal((await a.control.read()).payload.phase,'maintenance');
+ assert.deepEqual(rightsSnapshot(b),peer);
+});
+test('D3.4C: actual transaction fence denies historical remediation after maintenance ownership changes',async()=>{
+ const m=await rightsFixture(),before=rightsSnapshot(m);
+ let intercepted=false;
+ const io=rightsAdapter(m,'erase',{authorize:async(t,stage,o)=>{
+  if(t.accountId!==rightsTarget||t.kind!=='erase'||o.token!==m.owner.token)return false;
+  if(stage==='remediate-record'&&!intercepted){
+   intercepted=true;
+   m.intercept(async()=>{m.stores[JOB].get(CONTROL_KEY).token='replacement-maintenance-token';});
+  }
+  return true;
+ }});
+ const out=await runHistoricalRights(io,{kind:'erase',accountId:rightsTarget});
+ assert.equal(intercepted,true);assert.equal(out.status,'held');assert.equal(out.verifiedWrites,0);
+ assert.equal(out.rightsComplete,false);
+ assert.deepEqual([...m.stores[REVIEW]],before.reviews);
+ assert.equal((await m.control.read()).payload.phase,'maintenance');
+ assert.equal((await m.control.read()).token,'replacement-maintenance-token');
+});
+test('D3.4C: composed update cannot begin when another copy is unverified',async()=>{
+ const m=await rightsFixture(),before=rightsSnapshot(m);
+ const out=await runHistoricalRights(rightsAdapter(m,'update',{verifyOtherCopies:async()=>false}),{kind:'update',accountId:rightsTarget});
+ assert.equal(out.status,'held');assert.equal(out.reason,'other-copies-unverified');
+ assert.equal(out.verifiedWrites,0);assert.equal(out.rightsComplete,false);
+ assert.deepEqual(rightsSnapshot(m),before);
 });
