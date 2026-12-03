@@ -35,14 +35,20 @@ export function buildPortablePdf(snapshot,preview,generatedAt=new Date().toISOSt
  const {review,summary,diagnostic}=checked(snapshot,preview,generatedAt);
  const base=buildPdfDefinition(review,summary,generatedAt,diagnostic);
  const scope=context(preview);
+ // Preserve all shared report nodes; adapt only exact presentation labels.
+ const relabel=node=>node.stack?{...node,stack:node.stack.map(relabel)}:node.text==='DELIVERY ASSURANCE REPORT'?{...node,text:'PORTABLE REVIEW REPORT'}:node;
+ const empty=review.revision===0;
+ const body=base.content.map(relabel);
  return {...base,pageMargins:[44,58,44,58],
+  defaultStyle:empty?{...base.defaultStyle,fontSize:9,lineHeight:1}:base.defaultStyle,
+  styles:empty?{...base.styles,brand:{...base.styles.brand,fontSize:23},section:{...base.styles.section,fontSize:12,margin:[0,6,0,3]}}:base.styles,
   info:{...base.info,title:'ScopeProof Portable - '+scope+' - revision '+review.revision},
   header:{stack:[{text:PORTABLE_NOTICE,bold:true,color:'#9a3412',fontSize:10},{text:scope,fontSize:9,color:'#526579'}],
    alignment:'center',margin:[24,13,24,0]},
   footer:(page,total)=>({text:'LOCAL SNAPSHOT | '+review.issueKey+' | Revision '+review.revision+' | '+page+' / '+total,
    alignment:'center',fontSize:9,color:'#526579',margin:[0,15,0,0]}),
   content:[{text:'Portable local review snapshot',style:'section'},
-   {text:'Every approval or rejection label below describes an unattributed local decision only. No test execution, Jira workflow transition, authenticated approval or continuing access is certified. Free text may be sensitive. Downloads remain under recipient control.',margin:[0,0,0,10]},...base.content]};
+   {text:'Every approval or rejection label below describes an unattributed local decision only. No test execution, Jira workflow transition, authenticated approval or continuing access is certified. Free text may be sensitive. Downloads remain under recipient control.',margin:[0,0,0,10]},...body]};
 }
 export async function downloadPortablePdf(snapshot,preview){
  const definition=buildPortablePdf(snapshot,preview);
