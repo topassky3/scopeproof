@@ -1,0 +1,5 @@
+.sp-evaluation-banner{border:1px solid #b45309;border-left:4px solid #b45309;border-radius:8px;background:#fffaf0;color:#78350f;padding:12px 16px;margin:0 0 16px;line-height:1.5;overflow-wrap:anywhere}
+.sp-evaluation-banner p{margin:4px 0 0;font-size:14px}
+.sp-evaluation-editor{margin-top:16px;scroll-margin-top:16px}
+.sp-evaluation-editor form{display:grid;gap:12px}
+.sp-evaluation-editor select{max-width:100%;width:100%}
