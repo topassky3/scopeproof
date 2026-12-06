@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve,dirname,basename,relative,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {verifyPortableBackendLock} from './portable-backend-lock.mjs';
 const root=await realpath(fileURLToPath(new URL('../',import.meta.url)));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const read=p=>readFile(p);
@@ -25,6 +26,8 @@ async function match(file,source){
 }
 await match('manifest.yml','portable-host/manifest.template.yml');
 await match('package.json','portable-host/backend.package.json');
+await match('package-lock.json','portable-host/backend.package-lock.json');
+verifyPortableBackendLock(await read(resolve(target,'package-lock.json')));
 for(const file of ['admission.js','resolver.js'])await match('src/portable/'+file,'src/portable/'+file);
 exact(await readdir(resolve(target,'src')),['portable']);
 exact(await readdir(resolve(target,'src/portable')),['admission.js','resolver.js']);
@@ -51,7 +54,6 @@ for(const [name,version] of Object.entries(required)){
  }
 }
 assert(!Object.keys(lock.packages).some(p=>/(^|\/)@forge\/kvs$/.test(p)));
-hashes['package-lock.json']=sha(await read(resolve(target,'package-lock.json')));
 async function inventory(folder){
  for(const name of sorted(await readdir(folder))){
   const file=resolve(folder,name),s=await lstat(file);
