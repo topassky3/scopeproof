@@ -1,7 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
 import type {FormEvent} from 'react';
 import {createPortableReviewSession,PORTABLE_MAX_REVISIONS,PORTABLE_MAX_REQUIREMENTS} from './review-session.js';
-import {requestPortableIssue} from './client-admission.js';
+import {
+ requestContextBoundPortableIssue,
+ portableHostMatches
+} from './client-admission.js';
 import {summarize} from '../domain.js';
 import {buildReviewIntelligence} from '../shared/review-intelligence.js';
 import type {ReviewData,ReviewSummary} from '../shared/types/review';
@@ -14,6 +17,13 @@ type Admission={kind:'checking'|'denied'}|{kind:'allowed';issue:Issue};
 
 export function PortableWorkspace({issue,preview,onClose}:{issue:Issue;preview:boolean;onClose:()=>void}){
  const [session]=useState(()=>createPortableReviewSession(issue));
+ const lifecycle=useRef(0);
+ useEffect(()=>{
+  const generation=++lifecycle.current;
+  return ()=>queueMicrotask(()=>{
+   if(lifecycle.current===generation)session.dispose();
+  });
+ },[session]);
  const [review,setReview]=useState(()=>session.read() as ReviewData);
  const [editor,setEditor]=useState<Editor|null>(null);
  const [value,setValue]=useState('');
@@ -69,7 +79,7 @@ export function PortableWorkspace({issue,preview,onClose}:{issue:Issue;preview:b
  const status=summary.status==='approved'?'Locally accepted':summary.status==='ready'?'Ready for local decision':summary.status==='revalidation'?'Revalidation required':summary.status==='rejected'?'Locally rejected':summary.status==='in-review'?'In review':'Pending';
  return <main className="portable">
   <header className="pr-header"><div><span className="pr-kicker">SCOPEPROOF / PORTABLE REVIEW</span><h1>{issue.key}</h1><p>{preview?'Local preview · fictional issue':'Jira issue · access checked on entry'} · Revision {review.revision}/{PORTABLE_MAX_REVISIONS}</p></div><button type="button" disabled={exporting} onClick={close}>Discard and check access</button></header>
-  <aside className="pr-notice"><strong>Local review only — not a Jira approval</strong><p>No Jira writes or app-owned review storage in this workspace. Reload or close loses the session. Do not enter personal or confidential data. Evidence results are user-recorded, not independent tests. {preview?'No Jira access in preview.':'Permissions are checked on entry, not continuously.'}</p></aside>
+  <aside className="pr-notice"><strong>Local review only — not a Jira approval</strong><p>No Jira writes or app-owned review storage in this workspace. Sessions are temporary. Jira may retain them during navigation. Reload or explicitly discard to reset the review. Do not enter personal or confidential data. Evidence results are user-recorded, not independent tests. {preview?'No Jira access in preview.':'Permissions are checked on entry, not continuously.'}</p></aside>
   <section className="pr-metrics" aria-label="Review metrics">
    <article><span>Mandatory coverage</span><strong>{summary.covered}/{summary.mandatory}</strong><div className="pr-track"><div style={{width:(percent??0)+'%'}}/></div><small>{percent===null?'Not applicable':percent+'%'}</small></article>
    <article><span>Local decision</span><strong>{status}</strong><small>Explicit decision required</small></article>
@@ -94,18 +104,123 @@ export function PortableWorkspace({issue,preview,onClose}:{issue:Issue;preview:b
  </main>;
 }
 
-export function PortableGate({preview=false}:{preview?:boolean}){
- const [attempt,setAttempt]=useState(0);
- const [admission,setAdmission]=useState<Admission>({kind:'checking'});
- useEffect(()=>{
-  let active=true;
-  if(preview){setAdmission({kind:'allowed',issue:{id:'42',key:'PREVIEW-1',projectId:'3',projectKey:'PREVIEW'}});return;}
-  void requestPortableIssue(async(name:string,payload:Record<string,unknown>)=>{const {invoke}=await import('@forge/bridge');return invoke(name,payload);}).then(issue=>{
-   if(active)setAdmission(issue?{kind:'allowed',issue}:{kind:'denied'});
-  });
-  return()=>{active=false;};
- },[attempt,preview]);
- function checkAgain(){setAdmission({kind:'checking'});setAttempt(n=>n+1);}
- if(admission.kind==='allowed')return <PortableWorkspace key={attempt} issue={admission.issue} preview={preview} onClose={checkAgain}/>;
- return <main className="portable"><h1>ScopeProof Portable</h1>{admission.kind==='checking'?<p role="status">Checking access...</p>:<><p role="alert">Access unavailable. No review session started.</p><button type="button" onClick={checkAgain}>Check access again</button></>}</main>;
+export function PortableGate(
+ { preview = false }: { preview?: boolean }
+) {
+ const [attempt, setAttempt] = useState(0);
+ const [admission, setAdmission] = useState<Admission>({
+  kind: 'checking'
+ });
+ const [contextChecking, setContextChecking] = useState(false);
+
+ useEffect(() => {
+  let active = true;
+
+  if (preview) {
+   setAdmission({
+    kind: 'allowed',
+    issue: {
+     id: '42',
+     key: 'PREVIEW-1',
+     projectId: '3',
+     projectKey: 'PREVIEW'
+    }
+   });
+   return;
+  }
+
+  async function admit() {
+   try {
+    const { invoke, view } = await import('@forge/bridge');
+    const issue = await requestContextBoundPortableIssue(
+     (name: string, payload: Record<string, unknown>) =>
+      invoke(name, payload),
+     () => view.getContext()
+    );
+    if (active) {
+     setAdmission(issue ? { kind: 'allowed', issue } : { kind: 'denied' });
+    }
+   } catch {
+    if (active) setAdmission({ kind: 'denied' });
+   }
+  }
+
+  void admit();
+  return () => { active = false; };
+ }, [attempt, preview]);
+
+ useEffect(() => {
+  if (preview || admission.kind !== 'allowed') return;
+  const issue = admission.issue;
+  let active = true;
+  let generation = 0;
+
+  async function verify() {
+   if (!active || document.visibilityState !== 'visible') return;
+   const current = ++generation;
+   setContextChecking(true);
+   let matches = false;
+   try {
+    const { view } = await import('@forge/bridge');
+    matches = await portableHostMatches(() => view.getContext(), issue);
+   } catch {
+    matches = false;
+   }
+   if (!active || current !== generation) return;
+   if (!matches) {
+    setAdmission(previous => previous === admission ? { kind: 'denied' } : previous);
+   }
+   setContextChecking(false);
+  }
+
+  function checkVisibility() {
+   if (document.visibilityState === 'visible') void verify();
+  }
+
+  window.addEventListener('focus', verify);
+  window.addEventListener('pageshow', verify);
+  document.addEventListener('visibilitychange', checkVisibility);
+  return () => {
+   active = false;
+   window.removeEventListener('focus', verify);
+   window.removeEventListener('pageshow', verify);
+   document.removeEventListener('visibilitychange', checkVisibility);
+  };
+ }, [admission, preview]);
+
+ function checkAgain() {
+  setContextChecking(false);
+  setAdmission({ kind: 'checking' });
+  setAttempt(n => n + 1);
+ }
+
+ if (admission.kind === 'allowed') {
+  return <>
+   {contextChecking && <main className="portable"><p role="status">Checking issue context...</p></main>}
+   <div hidden={contextChecking}>
+    <fieldset disabled={contextChecking} style={{border:0,padding:0,margin:0,minWidth:0}}>
+     <PortableWorkspace
+      key={attempt + ':' + admission.issue.id}
+      issue={admission.issue}
+      preview={preview}
+      onClose={checkAgain}
+     />
+    </fieldset>
+   </div>
+  </>;
+ }
+
+ return (
+  <main className="portable">
+   <h1>ScopeProof Portable</h1>
+   {admission.kind === 'checking' ? (
+    <p role="status">Checking access...</p>
+   ) : (
+    <>
+     <p role="alert">Access or issue context unavailable. No active review session.</p>
+     <button type="button" onClick={checkAgain}>Check access again</button>
+    </>
+   )}
+  </main>
+ );
 }

@@ -14,3 +14,34 @@ export function parsePortableCapability(value){
 export async function requestPortableIssue(invoke){
  try{return parsePortableCapability(await invoke('portableAdmission',{}));}catch{return null;}
 }
+
+// RR-01: host consistency only, never an authorization boundary.
+export function parsePortableHostIssue(context) {
+ const ext = context?.extension;
+ if (context?.moduleKey !== 'portable-issue' || ext?.type !== 'jira:issuePanel') return null;
+ return parsePortableCapability({
+  schema: 1,
+  mode: 'portable-review',
+  issue: {id: ext?.issue?.id, key: ext?.issue?.key, projectId: ext?.project?.id, projectKey: ext?.project?.key},
+  jiraWrites: false,
+  persistence: false
+ });
+}
+function sameIssue(a, b) {
+ return !!a && !!b && a.id === b.id && a.key === b.key &&
+  a.projectId === b.projectId && a.projectKey === b.projectKey;
+}
+export async function portableHostMatches(getContext, issue) {
+ try { return sameIssue(parsePortableHostIssue(await getContext()), issue); }
+ catch { return false; }
+}
+export async function requestContextBoundPortableIssue(invoke, getContext) {
+ try {
+  const before = parsePortableHostIssue(await getContext());
+  if (!before) return null;
+  const issue = await requestPortableIssue(invoke);
+  if (!sameIssue(before, issue)) return null;
+  if (!(await portableHostMatches(getContext, issue))) return null;
+  return issue;
+ } catch { return null; }
+}

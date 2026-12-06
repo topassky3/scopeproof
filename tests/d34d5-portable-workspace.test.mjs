@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parsePortableCapability,requestPortableIssue} from '../src/portable/client-admission.js';
+import {parsePortableCapability,requestPortableIssue,parsePortableHostIssue,portableHostMatches,requestContextBoundPortableIssue} from '../src/portable/client-admission.js';
 import {createPortableReviewSession} from '../src/portable/review-session.js';
 import {buildReviewIntelligence} from '../src/shared/review-intelligence.js';
 const cap=()=>({schema:1,mode:'portable-review',issue:{id:'42',key:'QA-7',projectId:'3',projectKey:'QA'},jiraWrites:false,persistence:false});
@@ -33,7 +33,58 @@ test('Portable B3: preview remains separate from original entry and manifest',()
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const workspace=read('src/portable/PortableWorkspace.tsx'),preview=read('src/portable/preview.tsx');
  assert.match(preview,/import\.meta\.env\.DEV/);assert.match(preview,/portable-preview\.html/);
- assert.match(workspace,/requestPortableIssue/);assert.match(workspace,/Local review only/);
+ assert.match(workspace,/requestContextBoundPortableIssue/);assert.match(workspace,/Local review only/);
  assert.doesNotMatch(workspace,/localStorage|sessionStorage|indexedDB|CATALOG_REQUIREMENTS|fetch\(/);
  assert.doesNotMatch(read('src/main.tsx')+read('manifest.yml'),/PortableGate|portable-preview|portable\/resolver/);
+});
+
+const rr01Host = () => ({
+ moduleKey: 'portable-issue',
+ extension: {
+  type: 'jira:issuePanel',
+  issue: { id: '42', key: 'QA-7' },
+  project: { id: '3', key: 'QA' }
+ }
+});
+test('RR-01: matching host context and server capability permit session', async () => {
+ const calls = [];
+ let reads = 0;
+ const result = await requestContextBoundPortableIssue(
+  async (...args) => { calls.push(args); return cap(); },
+  async () => { reads++; return rr01Host(); }
+ );
+ assert.deepEqual(result, cap().issue);
+ assert.deepEqual(calls, [['portableAdmission', {}]]);
+ assert.equal(reads, 2);
+});
+test('RR-01: malformed or changed host context denies session', async () => {
+ let calls = 0;
+ const invoke = async () => { calls++; return cap(); };
+ assert.equal(await requestContextBoundPortableIssue(invoke, async () => null), null);
+ assert.equal(calls, 0);
+ const wrong = rr01Host();
+ wrong.extension.issue.id = '43';
+ wrong.extension.issue.key = 'QA-8';
+ assert.equal(await requestContextBoundPortableIssue(invoke, async () => wrong), null);
+ let reads = 0;
+ assert.equal(await requestContextBoundPortableIssue(invoke, async () => ++reads === 1 ? rr01Host() : wrong), null);
+ assert.equal(calls, 2);
+});
+test('RR-01: host recheck rejects changed or unavailable context', async () => {
+ assert.deepEqual(parsePortableHostIssue(rr01Host()), cap().issue);
+ assert.equal(await portableHostMatches(async () => rr01Host(), cap().issue), true);
+ const mutations = [
+  c => c.extension.issue.id = '99',
+  c => c.extension.issue.key = 'QA-99',
+  c => c.extension.project.id = '99',
+  c => c.extension.project.key = 'OTHER',
+  c => c.extension.type = 'jira:projectPage',
+  c => c.moduleKey = 'foreign-module'
+ ];
+ for (const mutate of mutations) {
+  const context = rr01Host();
+  mutate(context);
+  assert.equal(await portableHostMatches(async () => context, cap().issue), false);
+ }
+ assert.equal(await portableHostMatches(async () => { throw Error('unavailable'); }, cap().issue), false);
 });
