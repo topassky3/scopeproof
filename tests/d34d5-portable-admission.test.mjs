@@ -21,7 +21,7 @@ test('Portable B2: exact acting-user read admission composes with arbitrary loca
  const session=createPortableReviewSession(grant.issue);
  assert.equal(session.command({type:'addRequirement',expectedRevision:0,title:'Validate incoming payload'}).issueKey,'QA-7');
 });
-test('Portable B2: original app, production, foreign module and malformed runtime denied before Jira',async()=>{
+test('original app, mismatched production binding, foreign module and malformed runtime denied before Jira',async()=>{
  for(const modify of [f=>f.runtime.appAri.appId=originalApp,f=>{f.runtime.environmentType='PRODUCTION';f.request.context.environmentType='PRODUCTION'},f=>f.runtime.moduleKey='main-resolver',f=>f.runtime.installationAri.installationId='bad',f=>f.runtime.appAri.toString=()=> 'wrong',f=>f.runtime.environmentAri.environmentId='bad']){
   const f=fixture();modify(f);await denied(f);assert.equal(f.calls.length,0);
  }
@@ -65,5 +65,132 @@ test('Portable B2: independent resolver entry not wired into original runtime',(
 test('Portable B5: other well-formed app, development environment and staging denied before Jira',async()=>{
  for(const modify of [f=>f.runtime.appAri.appId='11111111-1111-4111-8111-111111111111',f=>{f.runtime.environmentAri.environmentId='33333333-3333-4333-8333-333333333333';f.request.context.environmentId=f.runtime.environmentAri.environmentId},f=>{f.runtime.environmentType='STAGING';f.request.context.environmentType='STAGING';f.runtime.environmentAri.environmentId='b0e8bd25-2a61-4a8b-af19-b4cd9c678ede';f.request.context.environmentId=f.runtime.environmentAri.environmentId}]){
   const f=fixture();modify(f);await denied(f);assert.equal(f.calls.length,0);
+ }
+});
+
+
+const rr01Production =
+ 'b5eb00a3-ed77-4512-874a-7ab199eff874';
+
+function rr01SetEnvironment(f, type, id) {
+ f.runtime.environmentType = type;
+ f.runtime.environmentAri.environmentId = id;
+ f.request.context.environmentType = type;
+ f.request.context.environmentId = id;
+}
+
+test('RR-01: exact production binding permits acting-user admission', async () => {
+ const f = fixture();
+
+ rr01SetEnvironment(f, 'PRODUCTION', rr01Production);
+
+ const grant = await f.run();
+
+ assert.deepEqual(grant, {
+  schema: 1,
+  mode: 'portable-review',
+  issue: {
+   id: '42',
+   key: 'QA-7',
+   projectId: '3',
+   projectKey: 'QA'
+  },
+  jiraWrites: false,
+  persistence: false
+ });
+
+ assert.deepEqual(f.calls, [
+  [
+   '/rest/api/3/issue/42?fields=project',
+   { method: 'GET' }
+  ],
+  [
+   '/rest/api/3/mypermissions?issueId=42&permissions=BROWSE_PROJECTS,EDIT_ISSUES',
+   { method: 'GET' }
+  ]
+ ]);
+});
+
+test('RR-01: invalid environment combinations fail before Jira', async () => {
+ const cases = [
+  ['PRODUCTION', environment],
+  ['DEVELOPMENT', rr01Production],
+  ['PRODUCTION', '11111111-1111-4111-8111-111111111111'],
+  ['STAGING', 'b0e8bd25-2a61-4a8b-af19-b4cd9c678ede'],
+  ['STAGING', rr01Production],
+  ['UNKNOWN', rr01Production],
+  ['production', rr01Production],
+  ['constructor', rr01Production],
+  [undefined, rr01Production]
+ ];
+
+ for (const [type, id] of cases) {
+  const f = fixture();
+
+  rr01SetEnvironment(f, type, id);
+
+  await denied(f);
+  assert.equal(f.calls.length, 0);
+ }
+});
+
+test('RR-01: production denies foreign app and mismatched context', async () => {
+ const mutations = [
+  f => f.runtime.appAri.appId = originalApp,
+  f => f.request.context.environmentId = environment,
+  f => f.request.context.environmentType = 'DEVELOPMENT',
+  f => f.request.context.accountType = 'anonymous',
+  f => f.request.payload = { issueId: '42' },
+  f => f.runtime.moduleKey = 'foreign-module'
+ ];
+
+ for (const mutate of mutations) {
+  const f = fixture();
+
+  rr01SetEnvironment(f, 'PRODUCTION', rr01Production);
+  mutate(f);
+
+  await denied(f);
+  assert.equal(f.calls.length, 0);
+ }
+});
+
+test('RR-01: production retains strict Jira permission checks', async () => {
+ for (const permission of ['BROWSE_PROJECTS', 'EDIT_ISSUES']) {
+  const f = fixture();
+
+  rr01SetEnvironment(f, 'PRODUCTION', rr01Production);
+
+  f.responses[1].json = async () => ({
+   permissions: {
+    BROWSE_PROJECTS: { havePermission: true },
+    EDIT_ISSUES: { havePermission: true },
+    [permission]: { havePermission: false }
+   }
+  });
+
+  await denied(f);
+  assert.equal(f.calls.length, 2);
+ }
+});
+
+test('RR-01: environment change during authorization fails closed', async () => {
+ for (const index of [0, 1]) {
+  const f = fixture();
+
+  rr01SetEnvironment(f, 'PRODUCTION', rr01Production);
+
+  const json = f.responses[index].json;
+
+  f.responses[index].json = async () => {
+   const data = await json();
+
+   rr01SetEnvironment(f, 'DEVELOPMENT', environment);
+
+   return data;
+  };
+
+  await denied(f);
+  assert.equal(f.calls.length, index + 1);
  }
 });
