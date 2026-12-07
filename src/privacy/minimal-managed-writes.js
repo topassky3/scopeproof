@@ -14,6 +14,8 @@ import { d35ControlMatches,d35ReceiptMatches } from './d35-lifecycle.js';
 import { KNOWN_NAMESPACE_KEYS } from './namespace-observation.js';
 
 const JOB='scopeproof-privacy-job', REVIEW='scopeproof-review';
+// Internal capability for isolated R5B single-issue experiments only.
+export const NATIVE_R5B=Symbol('D35_NATIVE_R5B');
 export const OFFLINE_MINIMAL_SCHEMA='minimal-v1-offline';
 const fail=code=>{throw Error(code);};
 const absent=x=>x===null||x===undefined;
@@ -50,7 +52,9 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
 
 // Shared transaction engine. Staging is a separate, still-unwired candidate
 // with a pinned install receipt and explicit immutable target.
-function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate},binding,staging=false){
+function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate,nativeExperiment},binding,staging=false){
+ const optimized=staging&&nativeExperiment===NATIVE_R5B;
+ let snapshot,finished=false;
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo, missing=FilterConditions?.notExists;
  if(typeof eq!=='function'||typeof missing!=='function'||typeof Filter!=='function'||
     typeof kvs?.entity!=='function'||typeof kvs?.get!=='function'||typeof kvs?.transact!=='function')
@@ -133,6 +137,8 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
  const commit=async tx=>{try{await fence(tx).execute();}catch{fail('MINIMAL_TX_OUTCOME_UNKNOWN');}};
  async function afterCommit(key,candidate){
    if(!staging)return;
+   // Exact readback is deferred to mandatory finish in R5B only.
+   if(optimized)return;
    await gate('read');
    const registry=await readControl();
    if(!sameRecordValue(await readMember(key,registry),candidate)||!sameRecordValue(await readControl(),registry))fail('MINIMAL_TX_OUTCOME_UNKNOWN');
@@ -140,19 +146,37 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
  }
  return Object.freeze({
    async get(key){
-     await gate('read');
+     if(optimized&&finished)fail('MINIMAL_TX_AUTHORITY');
+     await gate(optimized&&snapshot?'recovery':'read');
      const registry=await readControl(),value=await readMember(key,registry);
-     if(!sameRecordValue(await readControl(),registry))fail('MINIMAL_TX_CONTROL_CHANGED');
+     if(optimized){
+       if(snapshot&&snapshot.key!==key)fail('MINIMAL_TX_SCOPE');
+       snapshot={key,registry:structuredClone(registry),value:structuredClone(value)};
+     }else if(!sameRecordValue(await readControl(),registry))fail('MINIMAL_TX_CONTROL_CHANGED');
      await gate('read-result');
      return value;
    },
    async legacyGet(key){
-     await gate('read');if(staging)await readControl();await noLegacy(key);return undefined;
+     await gate('read');if(staging&&!optimized)await readControl();
+     if(optimized&&(!snapshot||snapshot.key!==key||finished))fail('MINIMAL_TX_SCOPE');
+     await noLegacy(key);return undefined;
    },
    // Internal synthetic project listing. Authorization callbacks must be
    // server-owned, not supplied by a browser. A null issue means denied/not found;
    // all other errors fail the listing rather than hide storage problems.
+   async finish(){
+     if(!optimized||!snapshot||finished)fail('MINIMAL_TX_AUTHORITY');
+     finished=true;
+     await gate('read');
+     const registry=await readControl();
+     if(!sameRecordValue(registry,snapshot.registry)||!sameRecordValue(await readMember(snapshot.key,registry),snapshot.value))fail('MINIMAL_TX_CONTROL_CHANGED');
+     await gate('result');
+     if(!sameRecordValue(await safeRead(()=>control().get(BOOTSTRAP_KEY)),pinnedReceipt)||
+        !sameRecordValue(await safeRead(()=>control().get(CONTROL_KEY)),registry))fail('MINIMAL_TX_CONTROL_CHANGED');
+     await gate('read-result');
+   },
    async listAuthorized({context,projectKey}={}, {authorizeProject,lookupIssue}={}){
+     if(optimized)fail('MINIMAL_TX_LIST_AUTHORITY');
      if(typeof context?.accountId!=='string'||!context.accountId.trim()||
         projectKey!==binding.projectKey||typeof authorizeProject!=='function'||typeof lookupIssue!=='function')
        fail('MINIMAL_TX_LIST_AUTHORITY');
@@ -195,15 +219,17 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
      const candidate=detach(key,value,1);
      if(candidate.revision!=='1')fail('MINIMAL_TX_REVISION');
      await gate('write');
-     const registry=await readControl();
-     if(!absent(await readMember(key,registry)))fail('MINIMAL_TX_MEMBERSHIP');
+     if(optimized&&(!snapshot||snapshot.key!==key||finished))fail('MINIMAL_TX_SCOPE');
+     const registry=optimized?snapshot.registry:await readControl();
+     if(!absent(optimized?snapshot.value:await readMember(key,registry)))fail('MINIMAL_TX_MEMBERSHIP');
      validate(key,candidate,registry.payload.keys.length+1);
      const updated=nextControl(registry,key);
      await gate('commit');await noLegacy(key);
-     if(staging){await receipt();await gate('commit-confirmed');}
+     if(staging){if(!optimized)await receipt();await gate('commit-confirmed');}
      await commit(kvs.transact()
        .set(CONTROL_KEY,updated,{entityName:JOB,conditions:condition(registry.revision,registry.token)})
        .set(key,candidate,{entityName:REVIEW,conditions:new Filter().and('revision',missing.call(FilterConditions))}));
+     if(optimized)snapshot={key,registry:structuredClone(updated),value:structuredClone(candidate)};
      await afterCommit(key,candidate);
    },
    async replaceIfRevision(key,rev,value,oldToken){
@@ -211,15 +237,17 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
      if(!revision(rev)||!uuid(oldToken)||Number(candidate.revision)!==Number(rev)+1)
        fail('MINIMAL_TX_REVISION');
      await gate('write');
-     const registry=await readControl(),old=await readMember(key,registry);
+     if(optimized&&(!snapshot||snapshot.key!==key||finished))fail('MINIMAL_TX_SCOPE');
+     const registry=optimized?snapshot.registry:await readControl(),old=optimized?snapshot.value:await readMember(key,registry);
      if(absent(old)||old.revision!==rev||old.token!==oldToken)fail('MINIMAL_TX_RECEIPT_CONFLICT');
      validate(key,candidate,registry.payload.keys.length);
      assertAppendOnly(old,candidate);
      await gate('commit');await noLegacy(key);
-     if(staging){await receipt();await gate('commit-confirmed');}
+     if(staging){if(!optimized)await receipt();await gate('commit-confirmed');}
      await commit(kvs.transact()
        .check(CONTROL_KEY,{entityName:JOB,conditions:condition(registry.revision,registry.token)})
        .set(key,candidate,{entityName:REVIEW,conditions:condition(rev,oldToken)}));
+     if(optimized)snapshot={key,registry:structuredClone(registry),value:structuredClone(candidate)};
      await afterCommit(key,candidate);
    }
  });
@@ -251,6 +279,7 @@ function wrapStore(io,deps){
    return {id:String(issue.id),key:issue.key,summary:issue.summary,projectId,projectKey};
  }
  return Object.freeze({
+   ...(deps.nativeExperiment===NATIVE_R5B?{finish:()=>io.finish()}:{}),
    listReviews:request=>io.listAuthorized(request,{authorizeProject:deps.authorizeProject,lookupIssue:deps.lookupIssue}),
    getReview:issue=>store.getReview(issueForUse(issue)),
    command:(issue,command,actor)=>store.command(issueForUse(issue),command,actor)

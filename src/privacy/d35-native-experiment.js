@@ -5,6 +5,7 @@
 import {createPublicKey,verify} from 'node:crypto';
 import {verifyEnvelope} from './d35-deployment-verifier.js';
 import {d35ImmutableBinding} from './d35-lifecycle.js';
+import {NATIVE_R5B} from './minimal-managed-writes.js';
 import {runD35JiraReview} from './d35-jira-review.js';
 import {assertPlainMinimalJson} from './minimal-persistent-schema.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
@@ -42,7 +43,7 @@ function contextOK(c,a,invocationId){
  c.environmentAri.environmentId===a.environmentId&&c.environmentAri.toString()==='ari:cloud:ecosystem::environment/'+APP_ID+'/'+a.environmentId&&
  c.installationAri.installationId===a.installationId&&c.installationAri.toString()==='ari:cloud:ecosystem::installation/'+a.installationId;
 }
-export async function runD35NativeExperiment(deps,{operation,request,getContext,getEnv,readBundle,releasePublicKey,policyPublicKey,clock=Date.now,isolated}={}){
+export async function runD35NativeExperiment(deps,{operation,request,getContext,getEnv,readBundle,releasePublicKey,policyPublicKey,clock=Date.now,isolated,optimize=false}={}){
  try{
   if(isolated!==true||!['getReview','command','listReviews'].includes(operation)||[getContext,getEnv,readBundle,clock].some(x=>typeof x!=='function'))fail();
   const releaseKey=anchor(releasePublicKey),policyKey=anchor(policyPublicKey);
@@ -76,7 +77,7 @@ export async function runD35NativeExperiment(deps,{operation,request,getContext,
   });
   const authorizeActor=async(id,a)=>guarded(()=>{check();return equal(selected,a)&&id===accountId&&approved.actors.includes(id);});
   const verifyEvaluation=async b=>guarded(()=>{check();return equal(b,d35ImmutableBinding(selected))&&approved.actors.includes(accountId);});
-  return await runD35JiraReview({...deps,approvedText:initial.approvedText,knownIdentifiers:initial.knownIdentifiers},{
+  return await runD35JiraReview({...deps,nativeExperiment:optimize===true?NATIVE_R5B:undefined,approvedText:initial.approvedText,knownIdentifiers:initial.knownIdentifiers},{
    operation,request:detached,getContext,getEnv,verifyDeployment,authorizeActor,verifyEvaluation});
  }catch(e){if(e?.message==='D35_REVIEW_OUTCOME_UNKNOWN_RELOAD')throw Error(e.message);fail();}
 }

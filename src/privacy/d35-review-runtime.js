@@ -3,7 +3,7 @@
 import {admitD35Staging,d35TargetMatches} from './d35-staging-authority.js';
 import {d35ImmutableBinding} from './d35-lifecycle.js';
 import {APP_ID} from './fresh-installation.js';
-import {createStagingMinimalReviewStore} from './minimal-managed-writes.js';
+import {createStagingMinimalReviewStore,NATIVE_R5B} from './minimal-managed-writes.js';
 import {assertPlainMinimalJson} from './minimal-persistent-schema.js';
 import {inspectProspectiveResidual} from './prospective-residual.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
@@ -48,6 +48,7 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
    return {id:i.id,key:i.key,summary:i.summary,projectId:i.projectId,projectKey:i.projectKey};
   };
   const cmd=operation==='command';
+  const optimized=deps.nativeExperiment===NATIVE_R5B&&operation!=='listReviews';
   let issue=null,command=null;
   if(operation==='listReviews'){
    if(!exact(p,['projectKey'])||p.projectKey!==binding.projectKey)fail();
@@ -73,12 +74,17 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
   };
   const authorize=async stage=>{
    await gate(stage);
-   if(issue){
+   if(optimized){
+    // Initial issue/edit checks already ran. Repeat Jira at commit,
+    // recovery and final result. Every stage still checks local authority.
+    if(!['read','read-result','write','commit','commit-confirmed','recovery','result'].includes(stage))fail();
+    if(['commit-confirmed','recovery','result'].includes(stage)&&(!equal(issue,await safeIssue(issue.key))||cmd&&await canEdit(ctx,issue)!==true))fail();
+   }else if(issue){
     if(!equal(issue,await safeIssue(issue.key))||cmd&&await canEdit(ctx,issue)!==true)fail();
    }else await project();
    await gate(stage+'-confirmed');return true;
   };
-  const store=createStagingMinimalReviewStore({...deps,candidateOnly:true,scope:binding,authorize,
+  const store=createStagingMinimalReviewStore({...deps,nativeExperiment:optimized?NATIVE_R5B:undefined,candidateOnly:true,scope:binding,authorize,
    authorizeProject:async()=>project(),
    lookupIssue:async(_,id)=>{const t=binding.issues.find(i=>i.id===id);if(!t)fail();return safeIssue(t.key);},
    validateCandidate:input=>{
@@ -97,7 +103,7 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
   }
   const result=cmd?await store.command(issue,command,accountId):await store.getReview(issue);
   committed=cmd;
-  await authorize('result');
+  if(optimized)await store.finish();else await authorize('result');
   return result;
  }catch(e){
   if(committed||e?.message==='COMMIT_OUTCOME_UNKNOWN: Reload before any retry.')throw Error('D35_REVIEW_OUTCOME_UNKNOWN_RELOAD');

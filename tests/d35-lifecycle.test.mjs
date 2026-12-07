@@ -560,3 +560,68 @@ test('D35 R5: experiment not wired into real entrypoints, manifest or default au
   assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-native-experiment|runD35NativeExperiment/);
  assert.equal(hostedD35Authority(),null);
 });
+
+function optimizedFixture(f,operation,payload){
+ const h=nativeFixture(f,operation,payload);h.options.optimize=true;return h;
+}
+test('D35 R5B: optimized single issue preserves full workflow and measures budgets',async()=>{
+ const f=fixture();await opened(f);const metrics=[];
+ const run=async(name,operation,payload)=>{
+  const h=optimizedFixture(f,operation,payload),before=f.reads(),tx=f.tx(),start=performance.now(),result=await h.run();
+  const m={name,authorityRemote:0,jiraGET:h.j.calls.length,mockStorageReads:f.reads()-before,localBundleReads:h.reads(),transactions:f.tx()-tx,localMs:Math.round((performance.now()-start)*100)/100};
+  metrics.push(m);if(operation==='command'){assert.ok(m.jiraGET<=9);assert.ok(m.mockStorageReads<=35);assert.equal(m.transactions,1);}
+  return result;
+ };
+ const command=async(c,rev)=>run(c.type,'command',{issueKey:'QA-1',command:{...c,expectedRevision:rev}});
+ for(let i=1;i<=3;i++)await command({...add,title:'Requirement '+i},i-1);
+ for(let i=1;i<=3;i++)await command({type:'addEvidence',requirementId:'RQ-0'+i,title:'Passing evidence',result:'passed',url:''},i+2);
+ const first=await command({type:'approve',note:'Explicit approval'},6);assert.equal(first.review.revision,7);
+ const changed=await command({type:'publishVersion',requirementId:'RQ-01',title:'Updated requirement'},7);assert.equal(changed.review.revision,8);
+ const restored=await command({type:'addEvidence',requirementId:'RQ-01',title:'Replacement evidence',result:'passed',url:''},8);assert.equal(restored.review.revision,9);
+ const final=await command({type:'approve',note:'Explicit reapproval'},9);
+ const read=await run('reload','getReview',{issueKey:'QA-1'});assert.deepEqual(read.review,final.review);
+ assert.equal((await run('list-one','listReviews',{projectKey:'QA'})).length,1);
+ console.log('D35_R5B_BUDGET='+JSON.stringify(metrics));
+ assert.equal(hostedD35Authority(),null);
+});
+test('D35 R5B: fresh commit permission denial preserves original record and never transacts',async()=>{
+ const f=fixture();await opened(f);await optimizedFixture(f).run();const n=f.tx(),h=optimizedFixture(f,'command',{issueKey:'QA-1',command:{...add,title:'Requirement 2',expectedRevision:1}});
+ h.j.afterResponse(()=>{if(h.j.calls.length===3)h.j.edit(false);});
+ await assert.rejects(h.run(),/D35_NATIVE_EXPERIMENT_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/);
+ assert.equal(f.tx(),n);assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 R5B: concurrent receipt, control, row and competing job changes fence original snapshot',async()=>{
+ for(const kind of ['receipt','control','row','job']){
+  const f=fixture();await opened(f);await optimizedFixture(f).run();
+  const h=optimizedFixture(f,'command',{issueKey:'QA-1',command:{...add,title:'Requirement 2',expectedRevision:1}});
+  f.hook(async()=>{if(kind==='receipt')f.maps[J].get(B).token=randomUUID();if(kind==='control')await f.run('close');
+   if(kind==='row')f.maps[V].get('review:1').token=randomUUID();if(kind==='job')f.maps[J].set('catalog-qa:v1:control',{revision:'0',token:randomUUID(),payload:{historical:true}});});
+  await assert.rejects(h.run(),/D35_NATIVE_EXPERIMENT_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/);
+  assert.equal(f.maps[V].get('review:1').revision,'1');
+ }
+});
+test('D35 R5B: post-commit permission withdrawal or close returns unknown and retains commit',async()=>{
+ for(const kind of ['edit','close','policy']){
+  const f=fixture();await opened(f);const h=optimizedFixture(f);
+  f.after(async()=>{if(kind==='edit')h.j.edit(false);if(kind==='close')await f.run('close');if(kind==='policy')h.withdraw();});
+  await assert.rejects(h.run(),/D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/);
+  assert.equal(f.maps[V].get('review:1').revision,'1');
+ }
+});
+test('D35 R5B: lost response recovers exact receipt once without retry',async()=>{
+ const f=fixture();await opened(f);const n=f.tx();f.after(()=>{throw Error('PRIVATE-SENTINEL');});
+ const r=await optimizedFixture(f).run();assert.equal(r.review.revision,1);assert.equal(f.tx(),n+1);
+});
+test('D35 R5B: denied read and late control closure withhold result, no review writes',async()=>{
+ const f=fixture();await opened(f);await optimizedFixture(f).run();const n=f.tx();
+ const h=optimizedFixture(f,'getReview',{issueKey:'QA-1'});h.j.browse(false);
+ await assert.rejects(h.run(),nativeHeld);assert.equal(f.tx(),n);
+ const q=optimizedFixture(f,'getReview',{issueKey:'QA-1'});
+ q.j.afterResponse(async()=>{if(q.j.calls.length===4)await f.run('close');});
+ await assert.rejects(q.run(),nativeHeld);assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
+ assert.equal(hostedD35Authority(),null);
+ for(const p of ['src/index.js','src/privacy/forge-installation.js','src/privacy/forge-audit.js','src/privacy/d35-hosted-dispatch.js','manifest.yml'])
+  assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/NATIVE_R5B|d35-native-experiment/);
+});
