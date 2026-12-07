@@ -9,7 +9,8 @@ import {runD35JiraReview} from '../src/privacy/d35-jira-review.js';
 import {runD35Review} from '../src/privacy/d35-review-runtime.js';
 import {planRevalidation} from '../src/revalidation-planner.js';
 import {runD35Lifecycle,D35_CONTROL_SCHEMA} from '../src/privacy/d35-lifecycle.js';
-import {STAGING_AUTHORITY as K,STAGING_CLOSE_AUTHORITY as C} from '../src/privacy/d35-staging-authority.js';
+import {captureD35Provision} from '../src/privacy/d35-provisioning.js';
+import {STAGING_AUTHORITY as K,STAGING_CLOSE_AUTHORITY as C,STAGING_PROVISION as P,d35StagingSelected} from '../src/privacy/d35-staging-authority.js';
 import {APP_ID,BOOTSTRAP_KEY as B} from '../src/privacy/fresh-installation.js';
 import {CONTROL_KEY as R} from '../src/privacy/managed-writes.js';
 const I='11111111-1111-4111-8111-111111111111',E='22222222-2222-4222-8222-222222222222',J='scopeproof-privacy-job',V='scopeproof-review';
@@ -370,4 +371,87 @@ test('D35 E4C: independent close after ordinary authority withdrawal preserves d
 test('D35 E4C: signed evidence withdrawal denies subsequent invocation before storage',async()=>{
  const f=fixture();await opened(f);const h=hostedFixture(f,'evaluate');h.withdraw();
  const n=f.reads(),t=f.tx();await assert.rejects(h.run(),hostedHeld);assert.equal(f.reads(),n);assert.equal(f.tx(),t);assert.equal(h.apiCalls(),0);
+});
+
+const SITE='44444444-4444-4444-8444-444444444444';
+function provisionFixture(f,claim={binding:null}){
+ const r=f.request('capture'),n=Date.now(),permit={schema:1,appId:APP_ID,environmentId:E,cloudId:SITE,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),version:'1.2.3',approvalRef:'D35-PROVISION-001',nonce:'55555555-5555-4555-8555-555555555555',issuedAt:n-1000,expiresAt:n+600000};
+ const env={...r.env};delete env[K];env[P]='capture-v1';
+ const site=c=>{c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId:SITE,toString:()=>`ari:cloud:jira::site/${SITE}`}]};return c;};
+ site(r.context);let allowed=true;
+ const authority={readPermit:async()=>structuredClone(permit),verifyPermit:async()=>allowed,claimPermit:async b=>{if(claim.binding===null)claim.binding=structuredClone(b);return exactRecord(claim.binding,b);}};
+ const input={entry:'installation',event:r.event,getContext:()=>r.context,getEnv:()=>env};
+ const run=createD35HostedDispatch(()=>authority);
+ const prepare=()=>{const p=f.request('prepare');site(p.context);p.verifyProvisionReceipt=async(row,b)=>allowed&&claim.binding?.installationId===b.installationId&&exactRecord(row.payload.permit,permit);return p;};
+ return {run:()=>run(f.deps,input),permit,env,r,input,authority,prepare,site,allow:v=>{allowed=v;},claim};
+}
+test('D35 R2: provisional selector exclusive and default hosted provider still held',async()=>{
+ const f=fixture(),p=provisionFixture(f);assert.equal(d35StagingSelected({[P]:''}),true);
+ await assert.rejects(runD35Hosted(f.deps,p.input),hostedHeld);
+ for(const entry of ['resolver','scheduled'])await assert.rejects(createD35HostedDispatch(()=>p.authority)(f.deps,{...p.input,entry,operation:'getReview'}),hostedHeld);
+ p.env[K]='invalid';await assert.rejects(p.run(),hostedHeld);assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R2: pre-install permit binds actual site and event, receipt only, exact repeat',async()=>{
+ const f=fixture(),p=provisionFixture(f);assert.equal((await p.run()).status,'provisional');const before=state(f);
+ assert.equal((await p.run()).status,'provisional');assert.deepEqual(state(f),before);assert.equal(f.tx(),1);
+ assert.equal(f.maps[J].has(R),false);assert.equal(f.maps[V].size,0);assert.ok(!JSON.stringify(before).includes('PRIVATE-SENTINEL'));
+ await assert.rejects(get(f),held);assert.equal(f.maps[V].size,0);
+});
+test('D35 R2: invalid or expired permit and untrusted site/event denied before storage',async()=>{
+ for(const kind of ['expired','site','event','version','production','no-context','denied','long']){
+  const f=fixture(),p=provisionFixture(f);
+  if(kind==='expired')p.permit.expiresAt=Date.now()-1;
+  if(kind==='site')p.r.context.installation.contexts[0].cloudId=other;
+  if(kind==='event')p.r.event.id=other;
+  if(kind==='version')p.r.context.appVersion='9.9.9';
+  if(kind==='production')p.r.context.environmentType='PRODUCTION';
+  if(kind==='no-context')delete p.r.context.installation;
+  if(kind==='denied')p.allow(false);
+  if(kind==='long')p.permit.expiresAt=p.permit.issuedAt+3600001;
+  await assert.rejects(p.run(),hostedHeld);assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+ }
+});
+test('D35 R2: one permit claim cannot bind another installation',async()=>{
+ const claim={binding:null},a=fixture(),b=fixture(other),x=provisionFixture(a,claim),y=provisionFixture(b,claim);
+ Object.assign(y.permit,x.permit);
+ assert.equal((await x.run()).status,'provisional');await assert.rejects(y.run(),hostedHeld);assert.equal(b.reads(),0);assert.equal(b.tx(),0);
+});
+test('D35 R2: historical namespace or concurrent control never overwritten',async()=>{
+ for(const kind of ['historic','race']){
+  const f=fixture(),p=provisionFixture(f);
+  const historical={revision:'0',token:randomUUID(),payload:{historic:true}};
+  if(kind==='historic')f.maps[J].set(R,historical);else f.hook(()=>f.maps[J].set(R,historical));
+  await assert.rejects(p.run(),hostedHeld);assert.deepEqual(f.maps[J].get(R),historical);assert.equal(f.maps[J].has(B),false);
+ }
+});
+test('D35 R2: post-install signed binding promotes receipt and freezes registry atomically',async()=>{
+ const f=fixture(),p=provisionFixture(f);await p.run();const receipt=structuredClone(f.maps[J].get(B));
+ const r=p.prepare();r.context.appVersion='1.2.4';const e=JSON.parse(r.env[K]);e.entries[0].version='1.2.4';r.env[K]=JSON.stringify(e);
+ assert.equal((await runD35Lifecycle(f.deps,r)).phase,'frozen');
+ assert.deepEqual(f.maps[J].get(B).payload.capture,receipt);assert.equal(f.maps[J].get(B).revision,'1');
+ assert.equal(f.maps[J].get(R).payload.phase,'frozen');assert.equal(f.maps[V].size,0);
+ await assert.rejects(get(f),held);assert.equal((await f.run('open')).phase,'open');assert.equal((await cmd(f,0,add)).review.revision,1);
+ assert.equal((await f.run('close')).phase,'closed');assert.deepEqual(f.maps[J].get(B).payload.capture,receipt);
+});
+test('D35 R2: prepare refuses missing independent receipt approval or different site/artifact',async()=>{
+ for(const kind of ['missing','denied','site','artifact']){
+  const f=fixture(),p=provisionFixture(f);await p.run();const before=state(f),r=p.prepare();
+  if(kind==='missing')delete r.verifyProvisionReceipt;if(kind==='denied')r.verifyProvisionReceipt=async()=>false;
+  if(kind==='site')r.context.installation.contexts[0].cloudId=other;
+  if(kind==='artifact'){const e=JSON.parse(r.env[K]);e.entries[0].buildDigest='d'.repeat(64);r.env[K]=JSON.stringify(e);}
+  assert.equal((await runD35Lifecycle(f.deps,r)).status,'held');assert.deepEqual(state(f),before);
+ }
+});
+test('D35 R2: stale provisional token fences atomic promotion, lost response readback exact',async()=>{
+ const f=fixture(),p=provisionFixture(f);await p.run();
+ f.hook(()=>{f.maps[J].get(B).token=randomUUID();});
+ assert.equal((await runD35Lifecycle(f.deps,p.prepare())).status,'held');assert.equal(f.maps[J].has(R),false);
+ const g=fixture(),q=provisionFixture(g);await q.run();g.after(()=>{throw Error('PRIVATE-SENTINEL');});
+ assert.equal((await runD35Lifecycle(g.deps,q.prepare())).phase,'frozen');assert.equal(g.maps[J].get(B).revision,'1');
+});
+test('D35 R2: withdrawal during capture prevents success and no implicit event replay',async()=>{
+ const f=fixture(),p=provisionFixture(f);f.after(()=>p.allow(false));await assert.rejects(p.run(),hostedHeld);
+ assert.equal(f.maps[J].get(B).payload.kind,'d35-provisional-install');assert.equal(f.maps[J].has(R),false);
+ const q=provisionFixture(f);delete q.input.event;await assert.rejects(createD35HostedDispatch(()=>q.authority)(f.deps,q.input),hostedHeld);
+ assert.equal(f.tx(),1);
 });

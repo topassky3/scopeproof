@@ -1,8 +1,9 @@
 // D3.5E.4C: one exclusive dispatch composition, default hosted authority held.
 // A test provider is a server-owned dependency, never accepted from a request.
 // No live credentials, evidence source, operator approval or writer activation.
-import {admitD35Staging,d35StagingSelected,STAGING_AUTHORITY,STAGING_CLOSE_AUTHORITY} from './d35-staging-authority.js';
+import {admitD35Staging,d35StagingSelected,STAGING_AUTHORITY,STAGING_CLOSE_AUTHORITY,STAGING_PROVISION} from './d35-staging-authority.js';
 import {createD35DeploymentVerifier} from './d35-deployment-verifier.js';
+import {captureD35Provision} from './d35-provisioning.js';
 import {runD35Lifecycle} from './d35-lifecycle.js';
 import {runD35JiraReview} from './d35-jira-review.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
@@ -20,7 +21,13 @@ export function createD35HostedDispatch(getAuthority=hostedD35Authority){
    const env=getEnv();if(!d35StagingSelected(env))fail();
    if(entry==='resolver'&&!reviewOps.includes(operation))fail();
    const authority=await getAuthority();
-   if(!authority||typeof getContext!=='function'||typeof authority.readEvidence!=='function'||typeof authority.versionBroker?.observe!=='function'||typeof authority.versionBroker?.confirm!=='function')fail();
+   if(!authority||typeof getContext!=='function')fail();
+   if(Object.hasOwn(env,STAGING_PROVISION)){
+    if(entry!=='installation'||Object.hasOwn(env,STAGING_AUTHORITY)||Object.hasOwn(env,STAGING_CLOSE_AUTHORITY))fail();
+    const r=await captureD35Provision(deps,{getContext,getEnv,event,readPermit:authority.readPermit,verifyPermit:authority.verifyPermit,claimPermit:authority.claimPermit});
+    if(r.status!=='provisional')fail();return r;
+   }
+   if(typeof authority.readEvidence!=='function'||typeof authority.versionBroker?.observe!=='function'||typeof authority.versionBroker?.confirm!=='function')fail();
    const context=getContext();
    if(context?.environmentType!=='STAGING')fail();
    if(entry==='installation')operation='capture';
@@ -51,7 +58,7 @@ export function createD35HostedDispatch(getAuthority=hostedD35Authority){
      operation,request,getContext,getEnv,verifyDeployment,verifyEvaluation:authority.verifyEvaluation,authorizeActor:authority.authorizeActor});
     return operation==='listReviews'?result:{...result,d35Mode:'staging-minimized'};
    }
-   const result=await runD35Lifecycle(deps,{context,env,operation,event,verifyDeployment,verifyFresh:authority.verifyFresh});
+   const result=await runD35Lifecycle(deps,{context,env,operation,event,verifyDeployment,verifyFresh:authority.verifyFresh,verifyProvisionReceipt:authority.verifyProvisionReceipt});
    if(result.status==='held')fail();
    return result;
   }catch(e){
