@@ -1,5 +1,4 @@
-import {NATIVE_SELECTOR} from './privacy/d35-staging-authority.js';
-import {createD35EntryBarrier,guardD35Resolver,runD35Hosted} from './privacy/d35-entry-barrier.js';
+import {createD35EntryBarrier,guardD35Resolver,runD35Hosted,NATIVE_SELECTOR} from './privacy/d35-entry-barrier.js';
 import ResolverModule from '@forge/resolver';
 import api, { route, getAppContext } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
