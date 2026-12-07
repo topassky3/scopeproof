@@ -629,31 +629,31 @@ test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
   assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/NATIVE_R5B|d35-native-experiment/);
 });
 
-function r6(f){
+function r6(f,observedVersion='1.2.3'){
  const keys=['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
  const config={sites:[SITE],actors:[A,U],knownIdentifiers:[A,U,DENIED],approvedText:approved};
  const seal=(v,i,d)=>{const statement=JSON.stringify(v);return {statement,signature:sign(null,Buffer.from(d+'\n'+statement),keys[i].privateKey).toString('base64url')};};
- const permit={schema:1,appId:APP_ID,environmentId:E,cloudId:SITE,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),version:'1.2.3',approvalRef:'D35-SYNTHETIC-001',nonce:randomUUID(),issuedAt:now-1,expiresAt:now+600000};
- const provider={isolated:true,clock:()=>now,readConfig:()=>structuredClone(config),readPermit:()=>seal(permit,0,'scopeproof-native-capture-v1')};
+ const permit={schema:2,appId:APP_ID,environmentId:E,cloudId:SITE,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),approvalRef:'D35-SYNTHETIC-001',nonce:randomUUID(),issuedAt:now-1,expiresAt:now+600000};
+ const provider={isolated:true,clock:()=>now,readConfig:()=>structuredClone(config),readPermit:()=>seal(permit,0,'scopeproof-native-capture-v2')};
  for(const [i,n] of ['release','ordinary','close'].entries())provider[n+'PublicKey']=keys[i].publicKey.export({type:'spki',format:'pem'});
  const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[NATIVE_SELECTOR]:'isolated-v1'};
  const site=c=>{c.invocationId=randomUUID();c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId:SITE,toString:()=> 'ari:cloud:jira::site/'+SITE}]};return c;};
  const dispatch=createD35HostedDispatch(async()=>({native:provider}));
- const capture=()=>{const r=f.request('capture');r.event.app.version=r.context.appVersion;return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>siteOnce(r.context),getEnv:()=>env});};
+ const capture=(mutate=()=>{})=>{const r=f.request('capture',{version:observedVersion});r.event.app.version=r.context.appVersion;mutate(r);return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>siteOnce(r.context),getEnv:()=>env});};
  function siteOnce(c){return c.invocationId?c:site(c);}
  const call=(operation,payload,admin=true,actor=A)=>{
-  const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;site(j.r.context);
+  const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;j.r.context.appVersion=observedVersion;site(j.r.context);
   j.transform((path,body)=>path.includes('permissions=ADMINISTER')?{body:{permissions:{ADMINISTER:{havePermission:admin}}}}:null);
   return {j,run:()=>dispatch(j.deps,{entry:'resolver',operation,request:j.r.request,getContext:()=>j.r.context,getEnv:()=>env})};
  };
  const envelope=(kind,changes={})=>{
-  const r=f.request('evaluate'),scope=JSON.parse(r.env[K]).entries[0];
+  const r=f.request('evaluate',{version:observedVersion}),scope=JSON.parse(r.env[K]).entries[0];
   const s={schema:1,kind,scope,cloudId:SITE,configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),evidenceDigest:'c'.repeat(64),
    receiptToken:kind==='close'?null:f.maps[J].get(B)?.token??null,policyToken:kind==='close'?null:f.maps[J].get(NATIVE_POLICY_KEY)?.token??null,controlToken:f.maps[J].get(R)?.token??null,issuedAt:now-1,expiresAt:now+600000,...changes};
   return kind==='close'?{close:seal(s,2,'scopeproof-native-close-v1')}:{release:seal(s,0,'scopeproof-native-release-v1'),ordinary:seal(s,1,'scopeproof-native-policy-v1')};
  };
  const admin=(kind,changes,allowed=true)=>call('nativeAdmin',{action:kind,envelopes:envelope(kind,changes)},allowed).run();
- return {capture,admin,call,envelope,provider,env};
+ return {capture,admin,call,envelope,provider,env,permit:structuredClone(permit),sealPermit:(s,domain='scopeproof-native-capture-v2',i=0)=>seal(s,i,domain)};
 }
 const r6Held=/D35_STAGING_ACTIVATION_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/;
 test('D35 R6: full native lifecycle with independent signatures and preserved review',async()=>{
@@ -739,4 +739,64 @@ test('D35 R6: denied actor, altered version and expired grant withhold review',a
  await assert.rejects(h.call('command',p,true,DENIED).run(),r6Held);
  const q=h.call('command',p);q.j.r.context.appVersion='1.2.4';await assert.rejects(q.run(),r6Held);
  h.provider.clock=()=>2000000;await assert.rejects(h.call('command',p).run(),r6Held);assert.equal(f.tx(),n);
+});
+
+test('D35 R65B1: version-free signed capture records actual version and is inert until exact dual approval',async()=>{
+ for(const v of ['1.2.3','7.8.91']){
+  const f=fixture(),h=r6(f,v);assert.equal(Object.hasOwn(h.permit,'version'),false);
+  assert.equal((await h.capture()).phase,'captured');const r=f.maps[J].get(B);
+  assert.equal(r.payload.schema,2);assert.equal(r.payload.kind,'native-install-event-v2');assert.equal(r.payload.version,v);
+  assert.equal(r.payload.configDigest,h.permit.configDigest);assert.equal(r.payload.approvalRef,h.permit.approvalRef);
+  assert.equal(f.maps[J].size,1);assert.equal(f.maps[V].size,0);assert.equal(f.tx(),1);
+  const original=state(f);assert.equal((await h.capture()).phase,'captured');assert.deepEqual(state(f),original);assert.equal(f.tx(),1);
+  for(const operation of ['getReview','command','listReviews'])await assert.rejects(h.call(operation,operation==='listReviews'?{projectKey:'QA'}:operation==='command'?{issueKey:'QA-1',command:{...add,expectedRevision:0}}:{issueKey:'QA-1'}).run(),r6Held);
+  await assert.rejects(h.admin('open'),r6Held);assert.deepEqual(state(f),original);
+  assert.equal((await h.admin('prepare')).phase,'frozen');assert.equal((await h.admin('open')).phase,'open');
+  assert.equal((await h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run()).review.revision,1);
+ }
+});
+test('D35 R65B1: capture rejects old domain/schema, version fields, wrong binding, config and time before storage',async()=>{
+ const f=fixture(),h=r6(f);
+ for(const [changes,domain,i] of [
+  [{},'scopeproof-native-capture-v1',0],[{schema:1},undefined,0],[{version:'1.2.3'},undefined,0],
+  [{appId:other},undefined,0],[{environmentId:other},undefined,0],[{cloudId:other},undefined,0],
+  [{configDigest:'c'.repeat(64)},undefined,0],[{commit:'bad'},undefined,0],[{buildDigest:'bad'},undefined,0],
+  [{approvalRef:'bad'},undefined,0],[{nonce:'bad'},undefined,0],[{expiresAt:1000000},undefined,0],
+  [{issuedAt:1000001},undefined,0],[{expiresAt:5000000},undefined,0],[{},undefined,1]
+ ]){
+  const signed=h.sealPermit({...h.permit,...changes},domain,i);h.provider.readPermit=()=>structuredClone(signed);
+  await assert.rejects(h.capture(),r6Held);
+ }assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65B1: authentic event and trusted observed version must agree before any read',async()=>{
+ const f=fixture(),h=r6(f);
+ for(const mutate of [r=>{r.event.app.version='7.8.9';},r=>{delete r.event.app.version;},
+ r=>{r.context.appVersion='01.2.3';r.event.app.version=r.context.appVersion;},
+ r=>{r.event.id=other;},r=>{r.event.environment.id=other;},r=>{r.event.app.id=other;}]){
+  await assert.rejects(h.capture(mutate),r6Held);
+ }assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65B1: signed post-install preparation binds observed version, artifact, approval and receipt',async()=>{
+ const f=fixture(),h=r6(f,'7.8.9');await h.capture();const original=state(f),n=f.tx();
+ const scope=JSON.parse(h.envelope('prepare').release.statement).scope;
+ for(const changes of [{scope:{...scope,version:'1.2.3'}},{scope:{...scope,installationId:other}},
+ {scope:{...scope,commit:'d'.repeat(40)}},{scope:{...scope,buildDigest:'d'.repeat(64)}},
+ {scope:{...scope,approvalRef:'D35-OTHER'}},{receiptToken:randomUUID()},{configDigest:'d'.repeat(64)}]){
+  await assert.rejects(h.admin('prepare',changes),r6Held);
+ }assert.equal(f.tx(),n);assert.deepEqual(state(f),original);
+ assert.equal((await h.admin('prepare')).phase,'frozen');
+});
+test('D35 R65B1: prior receipt is never migrated or overwritten; different actual version cannot recapture',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();const n=f.tx(),original=state(f);
+ await assert.rejects(h.capture(r=>{r.context.appVersion='1.2.4';r.event.app.version='1.2.4';}),r6Held);
+ assert.deepEqual(state(f),original);
+ const r=f.maps[J].get(B);r.payload.schema=1;r.payload.kind='native-install-event';delete r.payload.approvalRef;
+ const old=state(f);await assert.rejects(h.capture(),r6Held);await assert.rejects(h.admin('prepare'),r6Held);
+ assert.deepEqual(state(f),old);assert.equal(f.tx(),n);
+});
+test('D35 R65B1: withdrawn capture signature after commit cannot report success or authorize review',async()=>{
+ const f=fixture(),h=r6(f);f.after(()=>{h.provider.readPermit=()=>null;});
+ await assert.rejects(h.capture(),r6Held);assert.equal(f.tx(),1);assert.equal(f.maps[J].size,1);
+ assert.equal(f.maps[J].get(B).payload.kind,'native-install-event-v2');
+ await assert.rejects(h.call('getReview',{issueKey:'QA-1'}).run(),r6Held);assert.equal(f.maps[V].size,0);
 });

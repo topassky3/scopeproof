@@ -8,7 +8,6 @@ import {NATIVE_SELECTOR,STAGING_AUTHORITY,admitD35Staging} from './d35-staging-a
 import {NATIVE_R5B} from './minimal-managed-writes.js';
 import {runD35JiraReview} from './d35-jira-review.js';
 import {KNOWN_NAMESPACE_KEYS,createNamespaceObserver} from './namespace-observation.js';
-import {validD35Permit} from './d35-provisioning.js';
 import {assertPlainMinimalJson} from './minimal-persistent-schema.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
 export const NATIVE_POLICY_KEY='privacy-native:v1:policy';
@@ -20,6 +19,15 @@ const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).le
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x);
 const ms=x=>Number.isSafeInteger(x)&&x>=0;
+const version=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(x);
+const approval=x=>typeof x==='string'&&/^D35-[A-Z0-9-]{1,64}$/.test(x);
+// R6.5B.1: signed admission is inert and intentionally has NO version field.
+// R2 remote permits remain unchanged. Distinct domain/schema prevent reuse.
+function validNativeCapture(s){
+ return exact(s,['schema','appId','environmentId','cloudId','commit','buildDigest','configDigest','approvalRef','nonce','issuedAt','expiresAt'])&&
+ s.schema===2&&s.appId===APP_ID&&uuid(s.environmentId)&&uuid(s.cloudId)&&hex(s.commit,40)&&hex(s.buildDigest,64)&&hex(s.configDigest,64)&&approval(s.approvalRef)&&uuid(s.nonce)&&
+ ms(s.issuedAt)&&ms(s.expiresAt)&&s.expiresAt>s.issuedAt&&s.expiresAt-s.issuedAt<=3600000;
+}
 const actor=x=>typeof x==='string'&&x.length>=8&&x.length<=128&&x===x.trim()&&x!=='unidentified';
 const text=x=>typeof x==='string'&&x.length<=180&&/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(x)&&x===x.trim();
 const list=(v,n,f)=>Array.isArray(v)&&v.length>0&&v.length<=n&&v.every(f)&&new Set(v).size===v.length;
@@ -45,7 +53,7 @@ function identity(c){
  if(c.environmentType!=='STAGING'||a.appId!==APP_ID||a.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(i.installationId)||!uuid(e.environmentId)||
  i.toString()!=='ari:cloud:ecosystem::installation/'+i.installationId||e.toString()!=='ari:cloud:ecosystem::environment/'+APP_ID+'/'+e.environmentId||
  !uuid(c.invocationId)||!x||x.ari.installationId!==i.installationId||x.ari.toString()!==i.toString()||!Array.isArray(x.contexts)||x.contexts.length!==1||
- x.contexts[0].resourceOwner!=='jira'||!uuid(x.contexts[0].cloudId)||typeof c.appVersion!=='string'||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(c.appVersion))fail();
+ x.contexts[0].resourceOwner!=='jira'||!uuid(x.contexts[0].cloudId)||!version(c.appVersion))fail();
  return {appId:APP_ID,environmentId:e.environmentId,installationId:i.installationId,cloudId:x.contexts[0].cloudId,version:c.appVersion,invocationId:c.invocationId,moduleKey:c.moduleKey};
 }
 const projected=scope=>({...BASE,[STAGING_AUTHORITY]:JSON.stringify({schema:1,entries:[scope]})});
@@ -86,10 +94,10 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
   if(entry==='scheduled')fail(); // no ordinary reporting or successful audit claim
   if(entry==='installation'){
    if(start.moduleKey!=='scopeproof-install-capture'||event?.id!==start.installationId||event?.app?.id!==APP_ID||event.app.version!==start.version||event.environment!==undefined&&event.environment.id!==start.environmentId)fail();
-   const permit=provider.readPermit?.(),s=signed(permit,release,'scopeproof-native-capture-v1');
-   if(!validD35Permit(s)||s.environmentId!==start.environmentId||s.cloudId!==start.cloudId||s.version!==start.version)fail();
+   const permit=provider.readPermit?.(),s=signed(permit,release,'scopeproof-native-capture-v2');
+   if(!validNativeCapture(s)||s.environmentId!==start.environmentId||s.cloudId!==start.cloudId||s.configDigest!==digest)fail();
    const check=async()=>{timed(s);if(!equal(provider.readPermit(),permit))fail();};
-   await check();const payload={schema:1,kind:'native-install-event',installationId:start.installationId,cloudId:start.cloudId,permitDigest:hash(s),configDigest:digest,environmentId:s.environmentId,version:s.version,commit:s.commit,buildDigest:s.buildDigest};
+   await check();const payload={schema:2,kind:'native-install-event-v2',installationId:start.installationId,cloudId:start.cloudId,permitDigest:hash(s),configDigest:digest,environmentId:s.environmentId,version:start.version,commit:s.commit,buildDigest:s.buildDigest,approvalRef:s.approvalRef};
    const existing=await get(B);if(!absent(existing)){if(!rowOK(existing)||existing.revision!=='0'||!equal(existing.payload,payload))fail();await observe({[B]:existing});await check();return summary('captured');}
    await observe({});const next=row('0',payload);
    await commit(guardedJobs(kvs.transact().check(R,options(undefined)).check(P,options(undefined)).set(B,next,options(undefined))),{[B]:next},check);
@@ -115,7 +123,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    if(![s.receiptToken,s.policyToken,s.controlToken].every(x=>x===null||uuid(x)))fail();
    const binding=await scopeOK(s.scope);return {s,binding};
   }
-  function captureOK(r,s){return rowOK(r)&&r.revision==='0'&&exact(r.payload,['schema','kind','installationId','cloudId','permitDigest','configDigest','environmentId','version','commit','buildDigest'])&&r.payload.schema===1&&r.payload.kind==='native-install-event'&&r.payload.installationId===start.installationId&&r.payload.cloudId===start.cloudId&&r.payload.configDigest===digest&&r.payload.environmentId===start.environmentId&&r.payload.version===start.version&&r.payload.commit===s.scope.commit&&r.payload.buildDigest===s.scope.buildDigest&&hex(r.payload.permitDigest,64);}
+  function captureOK(r,s){return rowOK(r)&&r.revision==='0'&&exact(r.payload,['schema','kind','installationId','cloudId','permitDigest','configDigest','environmentId','version','commit','buildDigest','approvalRef'])&&r.payload.schema===2&&r.payload.kind==='native-install-event-v2'&&r.payload.installationId===start.installationId&&r.payload.cloudId===start.cloudId&&r.payload.configDigest===digest&&r.payload.environmentId===start.environmentId&&r.payload.version===start.version&&r.payload.version===s.scope.version&&r.payload.commit===s.scope.commit&&r.payload.buildDigest===s.scope.buildDigest&&r.payload.approvalRef===s.scope.approvalRef&&hex(r.payload.permitDigest,64);}
   async function policyOK(p,kind,live=true){
    if(!rowOK(p)||p.revision!==(kind==='prepare'?'0':'1')||!exact(p.payload,['schema','envelopes'])||p.payload.schema!==1)fail();
    return grant(p.payload.envelopes,kind,live);
@@ -125,7 +133,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    await admin();
    if(exact(q,['action'])&&q.action==='status'){
     const r=await get(B),c=await get(R),p=await get(P);await admin();
-    if(!rowOK(r)||!['native-install-event','native-install-promoted'].includes(r.payload?.kind)||r.payload.installationId!==start.installationId)fail();
+    if(!rowOK(r)||!['native-install-event-v2','native-install-promoted'].includes(r.payload?.kind)||r.payload.installationId!==start.installationId)fail();
     return summary(c?.payload?.phase??'captured',{version:start.version,receiptToken:r.token,controlToken:c?.token??null,policyToken:p?.token??null});
    }
    if(!exact(q,['action','envelopes'])||!['prepare','open','close'].includes(q.action))fail();
