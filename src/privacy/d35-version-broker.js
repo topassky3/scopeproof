@@ -22,7 +22,7 @@ const empty=()=>({schema:1,appId:APP_ID,revision:0,token:randomUUID(),lastAt:0,n
 const entryFields=[...scopeFields,'token','observedAt','notBefore'];
 const entryOK=e=>exact(e,entryFields)&&scopeOK(e)&&uuid(e.token)&&ms(e.observedAt)&&ms(e.notBefore)&&e.notBefore>=e.observedAt+D35_INSTALL_SPACING_MS;
 const activeOK=a=>a===null||exact(a,[...scopeFields,'token','startedAt'])&&scopeOK(a)&&uuid(a.token)&&ms(a.startedAt);
-function validate(r){
+export function validateD35VersionLedger(r){
  assertPlainMinimalJson(r,512);
  if(!exact(r,['schema','appId','revision','token','lastAt','nextAppAt','active','entries'])||r.schema!==1||r.appId!==APP_ID||
  !Number.isSafeInteger(r.revision)||r.revision<0||!uuid(r.token)||!ms(r.lastAt)||!ms(r.nextAppAt)||!activeOK(r.active)||
@@ -31,7 +31,7 @@ function validate(r){
  r.active!==null&&r.active.startedAt!==r.lastAt)fail();
  return r;
 }
-function advance(r,changes){if(r.revision===Number.MAX_SAFE_INTEGER)fail();return validate({...r,...changes,revision:r.revision+1,token:randomUUID()});}
+function advance(r,changes){if(r.revision===Number.MAX_SAFE_INTEGER)fail();return validateD35VersionLedger({...r,...changes,revision:r.revision+1,token:randomUUID()});}
 function live(e,a,now){return e&&sameScope(e,a)&&now>=e.observedAt&&now-e.observedAt<D35_OBSERVATION_MS;}
 // read() returns null or the exact current ledger. compareAndSwap(old,next)
 // atomically compares the ENTIRE expected record (null = absent), returns
@@ -43,7 +43,7 @@ export function createD35VersionBroker({read,compareAndSwap,request,authorize,cl
   if(a?.appId!==APP_ID||a.environmentType!=='STAGING'||!scopeOK(a)||
    [read,compareAndSwap,request,authorize,clock].some(f=>typeof f!=='function')||await authorize(a,stage)!==true)fail();
  };
- const load=async()=>{const r=await read();return r===null?null:structuredClone(validate(r));};
+ const load=async()=>{const r=await read();return r===null?null:structuredClone(validateD35VersionLedger(r));};
  async function swap(old,next){
   if(await compareAndSwap(old===null?null:structuredClone(old),structuredClone(next))!==true)fail();
   if(!equal(await load(),next))fail();

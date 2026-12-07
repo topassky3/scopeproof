@@ -18,7 +18,7 @@ const version=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})
 const ms=v=>Number.isSafeInteger(v)&&v>=0;
 const BASE={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[P]:'capture-v1'};
 const keys=['schema','appId','environmentId','cloudId','commit','buildDigest','version','approvalRef','nonce','issuedAt','expiresAt'];
-function validPermit(p){
+export function validD35Permit(p){
  return exact(p,keys)&&p.schema===1&&p.appId===APP_ID&&uuid(p.environmentId)&&uuid(p.cloudId)&&hex(p.commit,40)&&hex(p.buildDigest,64)&&version(p.version)&&
  typeof p.approvalRef==='string'&&/^D35-[A-Z0-9-]{1,64}$/.test(p.approvalRef)&&uuid(p.nonce)&&ms(p.issuedAt)&&ms(p.expiresAt)&&p.expiresAt>p.issuedAt&&p.expiresAt-p.issuedAt<=3600000;
 }
@@ -44,7 +44,7 @@ export function d35ProvisionalMatches(row,b){
   assertPlainMinimalJson(row,256);
   const p=row?.payload?.permit;
   return exact(row,['revision','token','payload'])&&row.revision==='0'&&uuid(row.token)&&
-   exact(row.payload,['schema','kind','installationId','permit'])&&row.payload.schema===1&&row.payload.kind==='d35-provisional-install'&&validPermit(p)&&
+   exact(row.payload,['schema','kind','installationId','permit'])&&row.payload.schema===1&&row.payload.kind==='d35-provisional-install'&&validD35Permit(p)&&
    row.payload.installationId===b.installationId&&p.appId===b.appId&&p.environmentId===b.environmentId&&p.commit===b.commit&&p.buildDigest===b.buildDigest;
  }catch{return false;}
 }
@@ -55,7 +55,7 @@ export async function captureD35Provision(deps,{getContext,getEnv,event,readPerm
   let last=-1;
   const time=()=>{const n=clock();if(!ms(n)||n<last)fail();last=n;return n;};
   const initial=await readPermit();assertPlainMinimalJson(initial,128);const p=structuredClone(initial);
-  if(!validPermit(p))fail();
+  if(!validD35Permit(p))fail();
   const id=identity(getContext(),event,p),b={...p,installationId:id};
   const gate=async()=>{
    const n=time();if(n<p.issuedAt||n>=p.expiresAt||!envOK(getEnv())||identity(getContext(),event,p)!==id||
