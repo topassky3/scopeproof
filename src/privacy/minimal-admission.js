@@ -4,6 +4,7 @@
 import { assertMinimalOperationActors } from './minimal-operation.js';
 import { assertMinimalReviewSchema, assertMinimalWrapperSchema } from './minimal-schema.js';
 import { MAX_REVIEW_BYTES } from '../review-store.js';
+import { assertPlainMinimalJson, assertStrictMinimalHistory } from './minimal-persistent-schema.js';
 
 export const MINIMAL_ADMISSION_LIMITS = Object.freeze({
   reviews: 20,
@@ -32,6 +33,7 @@ export function assertMinimalAdmissionBudget({ reviewCount, operationCount, byte
 export function inspectMinimalAdmission({ key, value, reviewCount } = {}) {
   let bytes, operationCount;
   try {
+    assertPlainMinimalJson(value, MINIMAL_ADMISSION_LIMITS.bytesPerReview);
     assertMinimalWrapperSchema(value);
     const review = value.review;
     if (!issueId(review?.issueId) || !issueId(review?.projectId) ||
@@ -44,10 +46,12 @@ export function inspectMinimalAdmission({ key, value, reviewCount } = {}) {
     if (bytes > MINIMAL_ADMISSION_LIMITS.bytesPerReview) {
       throw Error('MINIMAL_ADMISSION_BUDGET');
     }
+    assertMinimalAdmissionBudget({ reviewCount, operationCount:review.revision, bytes });
     assertMinimalReviewSchema(review);
     operationCount = assertMinimalOperationActors(review);
     // New-mode records start blank, then exactly one marker per revision.
     if (operationCount !== review.revision) invalid();
+    assertStrictMinimalHistory(review);
   } catch (error) {
     if (error?.message === 'MINIMAL_ADMISSION_BUDGET') throw Error('MINIMAL_ADMISSION_BUDGET');
     invalid();
