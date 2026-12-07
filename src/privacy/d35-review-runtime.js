@@ -25,6 +25,9 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
   const allowed=new Set(approvedText),accountId=request?.context?.accountId;
   if(!actorOK(accountId))fail();
   const ctx=Object.freeze({accountId}),terms=[...new Set([...knownIdentifiers,accountId])];
+  const normalize=s=>s.normalize('NFKC').toLowerCase();
+  const normalizedTerms=terms.map(normalize);
+  const containsIdentity=s=>typeof s==='string'&&normalizedTerms.some(t=>normalize(s).includes(t));
   assertPlainMinimalJson(request.payload,32);const p=structuredClone(request.payload);
   const admission=async()=>{
    const a=await admitD35Staging({context,env,operation,verifyDeployment});
@@ -41,7 +44,7 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
    const t=target(key);if(!t)fail();
    const i=await lookupIssue(ctx,key);
    if(i===null)return null;
-   if(i?.id!==t.id||i.key!==t.key||i.projectId!==binding.projectId||i.projectKey!==binding.projectKey||!allowed.has(i.summary))fail();
+   if(i?.id!==t.id||i.key!==t.key||i.projectId!==binding.projectId||i.projectKey!==binding.projectKey||!allowed.has(i.summary)||[i.id,i.key,i.projectId,i.projectKey,i.summary].some(containsIdentity))fail();
    return {id:i.id,key:i.key,summary:i.summary,projectId:i.projectId,projectKey:i.projectKey};
   };
   const cmd=operation==='command';

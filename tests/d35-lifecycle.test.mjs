@@ -194,3 +194,11 @@ test('D35 E3B: independent installations and no live runtime import',async()=>{
  assert.equal((await get(b)).review.revision,0);assert.equal(b.maps[V].size,0);
  for(const p of ['src/index.js','src/privacy/forge-audit.js','src/privacy/forge-installation.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-review-runtime|createStagingMinimalReviewStore/);
 });
+
+test('D35 E3B: empty review cannot return approved issue summary containing known identity',async()=>{
+ const f=fixture();await opened(f);const d=reviewer(f);
+ d.approvedText=[...approved,'PRIVATE SENTINEL'];d.knownIdentifiers.push('private sentinel');
+ d.lookupIssue=async()=>({...issue,summary:'PRIVATE SENTINEL'});
+ const n=f.reads(),t=f.tx();await assert.rejects(get(f,d),held);await assert.rejects(cmd(f,0,add,d),held);
+ assert.equal(f.reads(),n);assert.equal(f.tx(),t);assert.equal(f.maps[V].size,0);
+});
