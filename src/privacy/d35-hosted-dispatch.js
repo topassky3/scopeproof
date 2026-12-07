@@ -20,7 +20,7 @@ export function createD35HostedDispatch(getAuthority=hostedD35Authority){
    const env=getEnv();if(!d35StagingSelected(env))fail();
    if(entry==='resolver'&&!reviewOps.includes(operation))fail();
    const authority=await getAuthority();
-   if(!authority||typeof getContext!=='function'||typeof authority.readEvidence!=='function')fail();
+   if(!authority||typeof getContext!=='function'||typeof authority.readEvidence!=='function'||typeof authority.versionBroker?.observe!=='function'||typeof authority.versionBroker?.confirm!=='function')fail();
    const context=getContext();
    if(context?.environmentType!=='STAGING')fail();
    if(entry==='installation')operation='capture';
@@ -38,7 +38,7 @@ export function createD35HostedDispatch(getAuthority=hostedD35Authority){
    // Bind each invocation to a fresh cryptographic verifier; no callback
    // supplied by the resolver payload can replace it.
    const verifier=createD35DeploymentVerifier({getContext,readEvidence:authority.readEvidence,
-    normalPublicKey:authority.normalPublicKey,closePublicKey:authority.closePublicKey,asApp:deps.asApp});
+    normalPublicKey:authority.normalPublicKey,closePublicKey:authority.closePublicKey,observationBroker:authority.versionBroker});
    const selected=await admitD35Staging({context,env,operation,verifyDeployment:verifier});
    const verifyDeployment=async candidate=>{
     if(!equal(candidate,selected))return false;

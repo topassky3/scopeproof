@@ -53,7 +53,7 @@ function verifyEnvelope(envelope,key,a,now){
 // every check; the read-only installed-version result can be reused for <=30s
 // within that invocation to avoid hundreds of network calls. No automatic
 // retry after a failed check; no storage writes, logs or Jira privilege change.
-export function createD35DeploymentVerifier({getContext,readEvidence,normalPublicKey,closePublicKey,asApp,clock=Date.now}={}){
+export function createD35DeploymentVerifier({getContext,readEvidence,normalPublicKey,closePublicKey,asApp,observationBroker,clock=Date.now}={}){
  let cache=null,lastClock=-1,held=false,invocationId;
  const context=()=>{
   const c=getContext();if(!uuid(c?.invocationId)||invocationId!==undefined&&invocationId!==c.invocationId)fail();
@@ -65,7 +65,7 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
  return async a=>{
   if(held)return false;
   try{
-   if(!admitted(a)||[getContext,readEvidence,asApp,clock].some(f=>typeof f!=='function')||!contextMatches(context(),a))fail();
+   if(!admitted(a)||[getContext,readEvidence,clock].some(f=>typeof f!=='function')||(!observationBroker&&typeof asApp!=='function')||(observationBroker&&(typeof observationBroker.observe!=='function'||typeof observationBroker.confirm!=='function'))||!contextMatches(context(),a))fail();
    // The close key is independent. It can be used even when the normal
    // evidence is missing/revoked. Equal keys are a configuration failure.
    const closing=a.phase==='close',key=anchor(closing?closePublicKey:normalPublicKey);
@@ -80,7 +80,10 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
    const initial=structuredClone(received);
    if(!contextMatches(context(),a))fail();
    const now=time(),scope=JSON.stringify([a.appId,a.environmentId,a.installationId,a.version]);
-   if(!cache||cache.scope!==scope||now-cache.at>30000){
+   let observation;
+   if(observationBroker){
+    observation=await observationBroker.observe(a);if(!observation||!contextMatches(context(),a))fail();
+   }else if(!cache||cache.scope!==scope||now-cache.at>30000){
     const path='/forge/installation/v1/'+a.appId+'/'+a.environmentId+'/installation/'+a.installationId;
     const res=await asApp().requestAtlassian(path,{method:'GET'});
     if(res?.ok!==true||res.status!==200)fail();
@@ -91,7 +94,10 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
    }
    const final=await readEvidence(purpose,structuredClone(binding(a)));
    verifyEnvelope(final,key,a,time());
-   if(!equal(initial,final)||!contextMatches(context(),a)||time()>=Date.parse(s.expiresAt)||time()-cache.at>30000)fail();
+   if(observationBroker&&await observationBroker.confirm(a,observation)!==true)fail();
+   // Re-read after the asynchronous shared observation confirmation.
+   if(observationBroker){const last=await readEvidence(purpose,structuredClone(binding(a)));verifyEnvelope(last,key,a,time());if(!equal(initial,last))fail();}
+   if(!equal(initial,final)||!contextMatches(context(),a)||time()>=Date.parse(s.expiresAt)||(!observationBroker&&time()-cache.at>30000))fail();
    return true;
   }catch{held=true;return false;}
  };

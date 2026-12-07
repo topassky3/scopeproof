@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
+import {createD35VersionBroker} from '../src/privacy/d35-version-broker.js';
+import {sameRecordValue as exactRecord} from '../src/shared/record-equality.js';
 import {createD35HostedDispatch,runD35Hosted,hostedD35Authority} from '../src/privacy/d35-hosted-dispatch.js';
 import {readFileSync} from 'node:fs';
 import {runD35JiraReview} from '../src/privacy/d35-jira-review.js';
@@ -306,6 +308,7 @@ test('D35 E4A: errors sanitized and adapter not imported by live entrypoints',as
 });
 
 const normalKeys=generateKeyPairSync('ed25519'),terminalKeys=generateKeyPairSync('ed25519');
+const hostedLedgers=new WeakMap();
 function hostedFixture(f,phase,op='command',payload={issueKey:'QA-1',command:{...add,expectedRevision:0}}){
  const user=phase==='evaluate',j=user?jiraFixture(f,op,payload):null,r=user?j.r:f.request(phase);
  r.context.invocationId=randomUUID();
@@ -318,6 +321,8 @@ function hostedFixture(f,phase,op='command',payload={issueKey:'QA-1',command:{..
   readEvidence:async()=>evidence,verifyFresh:async()=>true,verifyEvaluation:async()=>true,authorizeActor:async id=>id===A||id===U,
   approvedText:approved,knownIdentifiers:[A,U,DENIED]};
  const deps={...(j?j.deps:f.deps),asApp:()=>({async requestAtlassian(){apiCalls++;return {ok:true,status:200,json:async()=>({version:r.context.appVersion,installationContext:{resourceOwner:'jira'}})};}})};
+ const ledger=hostedLedgers.get(f)??{row:null};hostedLedgers.set(f,ledger);
+ authority.versionBroker=createD35VersionBroker({read:async()=>structuredClone(ledger.row),compareAndSwap:async(old,next)=>{if(!exactRecord(old,ledger.row))return false;ledger.row=structuredClone(next);return true;},request:(...args)=>deps.asApp().requestAtlassian(...args),authorize:async()=>true});
  const input={entry:user?'resolver':phase==='capture'?'installation':'scheduled',operation:op,request:r.request,event:r.event,getContext:()=>r.context,getEnv:()=>r.env};
  const run=createD35HostedDispatch(()=>authority);
  return {run:()=>run(deps,input),deps,input,r,authority,apiCalls:()=>apiCalls,withdraw:()=>{evidence=null;}};
@@ -334,7 +339,7 @@ test('D35 E4C: composed signed lifecycle and Jira review workflow through all en
  const f=fixture();
  for(const [phase,status] of [['capture','captured'],['prepare','prepared'],['open','opened']])assert.equal((await hostedFixture(f,phase).run()).status,status);
  const write=hostedFixture(f,'evaluate');const result=await write.run();
- assert.equal(result.d35Mode,'staging-minimized');assert.equal(result.review.revision,1);assert.equal(write.apiCalls(),1);
+ assert.equal(result.d35Mode,'staging-minimized');assert.equal(result.review.revision,1);assert.equal(write.apiCalls(),0);
  const read=await hostedFixture(f,'evaluate','getReview',{issueKey:'QA-1'}).run();assert.deepEqual(read.review,result.review);assert.equal(read.d35Mode,'staging-minimized');
  assert.equal((await hostedFixture(f,'evaluate','listReviews',{projectKey:'QA'}).run()).length,1);
  assert.equal((await hostedFixture(f,'observe').run()).registered,1);
