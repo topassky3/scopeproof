@@ -19,9 +19,11 @@ import { buildReportDiagnostic, buildJsonReport, canPublishReport } from '../fea
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { useActorNames } from '../shared/actors/useActorNames';
 import { clearLegacySelections } from './review-selection.mjs';
+import { NativeQaAdmin } from './NativeQaAdmin';
 
 // The local preview is explicitly sample data; the installed Forge app talks to Jira + Forge KVS.
 const preview = import.meta.env.DEV;
+const nativeQaAdminBuild=import.meta.env.VITE_SCOPEPROOF_NATIVE_QA_ADMIN==='isolated-v1';
 const previewKey = (username?: string, catalog = false) => catalog ? 'scopeproof-catalog-preview:v1' : `scopeproof-preview:${username ?? 'anonymous'}`;
 const catalogSeed = () => createCatalogReview({id:'142',key:'ACO-142',projectId:'1',projectKey:'ACO'});
 function catalogValid(value: any, localOnly=true) { try { return assertCatalogReview(value) === true && (!localOnly || value.issueId==='142' && value.issueKey==='ACO-142' && value.projectId==='1' && value.projectKey==='ACO'); } catch { return false; } }
@@ -203,11 +205,12 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       sessionUser={localUsername} onLogout={onLogout} loggingOut={loggingOut} sessionError={sessionError}>
       <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON (minimized)</button>}</>} />
       {!sessionReviews && preview && <div className="preview-banner">{catalog?'Catalog preview · synthetic data only. Jira authorization and Forge persistence are not active.':'Local preview · sample data only. Jira access and Forge persistence become active after deployment.'}</div>}
-      {!preview&&d35Mode&&<div className="preview-banner">Staging evaluation · synthetic content only. Not a public release. Exports are minimized snapshots.</div>}
+      {!preview&&d35Mode&&<div className="preview-banner">Isolated evaluation · synthetic content only. Not a public release. Exports are minimized snapshots.</div>}
       {!preview&&hostedCatalog&&<div className="preview-banner">Catalog staging QA · one synthetic Jira issue only. {catalogWritesEnabled?'Server-gated writes; not a public release.':'Writes closed; read-only.'}</div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
       {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
+      {!preview&&nativeQaAdminBuild&&!localUsername&&!csrfToken&&active==='Settings'&&<NativeQaAdmin onInvalidate={()=>{setReview(null);setList([]);setModal(null);}}/>}
       {sessionReviews ? <LocalReviewsPage csrfToken={csrfToken!}/> : read && !read.ok ? <div className="panel" role="alert"><h2>Inspection required</h2><p>This review contains inconsistent records. Coverage, decisions and exports are unavailable. Open another review or contact an administrator.</p></div> : !review ? <div className="empty"><Inbox size={40}/><h2>Open a Jira issue to begin</h2><p>Use an issue you can access in this Jira project.</p></div> : <>
         {active === 'Overview' && <OverviewPage review={review} summary={summary} list={list} onNavigate={setActive} onSelectIssue={fetchReview}
           onNewReview={() => { issueInputRef.current?.focus(); issueInputRef.current?.select(); }}

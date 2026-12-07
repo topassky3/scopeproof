@@ -629,6 +629,8 @@ test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
   assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/NATIVE_R5B|d35-native-experiment/);
 });
 
+import {createD35PreparedQaProvider,createD35PreparedQaDispatch,QA_SETTING_KEYS} from '../src/privacy/d35-native-qa-provider.js';
+import {nativeQaAdmin,parseNativeQaAdminPayload} from '../src/app/native-qa-admin-client.mjs';
 function r6(f,observedVersion='1.2.3',qa){
  const keys=qa?.keys??['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
  const environmentId=qa?.environmentId??E,cloudId=qa?.cloudId??SITE;
@@ -639,7 +641,10 @@ function r6(f,observedVersion='1.2.3',qa){
  for(const [i,n] of ['release','ordinary','close'].entries())provider[n+'PublicKey']=keys[i].publicKey.export({type:'spki',format:'pem'});
  const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[NATIVE_SELECTOR]:qa?'isolated-qa-v1':'isolated-v1'};
  const site=c=>{c.invocationId=randomUUID();if(qa){c.environmentType='DEVELOPMENT';c.environmentAri={environmentId,toString:()=> 'ari:cloud:ecosystem::environment/'+APP_ID+'/'+environmentId};}c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId,toString:()=> 'ari:cloud:jira::site/'+cloudId}]};return c;};
- const dispatch=createD35HostedDispatch(async()=>({native:provider}));
+ const settings=qa?.prepared?(qa.settings??{D35_QA_CONFIG:JSON.stringify(config),D35_QA_RELEASE_PUBLIC:provider.releasePublicKey,D35_QA_ORDINARY_PUBLIC:provider.ordinaryPublicKey,D35_QA_CLOSE_PUBLIC:provider.closePublicKey,
+  D35_QA_CAPTURE_A:JSON.stringify(seal({...permit,cloudId:config.sites[0]},0,'scopeproof-native-capture-v2')),
+  D35_QA_CAPTURE_B:JSON.stringify(seal({...permit,cloudId:config.sites[1],nonce:randomUUID()},0,'scopeproof-native-capture-v2'))}):null;
+ const dispatch=qa?.prepared?createD35PreparedQaDispatch({isolated:true,readSettings:()=>structuredClone(settings),clock:()=>now}):createD35HostedDispatch(async()=>({native:provider}));
  const capture=(mutate=()=>{})=>{const r=f.request('capture',{version:observedVersion});site(r.context);r.event.app.version=r.context.appVersion;r.event.environment.id=environmentId;mutate(r);return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>r.context,getEnv:()=>env});};
  const call=(operation,payload,admin=true,actor=A)=>{
   const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;j.r.context.appVersion=observedVersion;site(j.r.context);
@@ -653,7 +658,7 @@ function r6(f,observedVersion='1.2.3',qa){
   return kind==='close'?{close:seal(s,2,'scopeproof-native-close-v1')}:{release:seal(s,0,'scopeproof-native-release-v1'),ordinary:seal(s,1,'scopeproof-native-policy-v1')};
  };
  const admin=(kind,changes,allowed=true)=>call('nativeAdmin',{action:kind,envelopes:envelope(kind,changes)},allowed).run();
- return {capture,admin,call,envelope,provider,env,config:structuredClone(config),keys,permit:structuredClone(permit),sealPermit:(s,domain='scopeproof-native-capture-v2',i=0)=>seal(s,i,domain)};
+ return {capture,admin,call,envelope,provider,env,settings,config:structuredClone(config),keys,permit:structuredClone(permit),sealPermit:(s,domain='scopeproof-native-capture-v2',i=0)=>seal(s,i,domain)};
 }
 const r6Held=/D35_STAGING_ACTIVATION_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/;
 test('D35 R6: full native lifecycle with independent signatures and preserved review',async()=>{
@@ -878,4 +883,71 @@ test('D35 R65D1: independent QA close fences pending write even without ordinary
  g.hook(async()=>{g.maps[J].delete(NATIVE_POLICY_KEY);assert.equal((await k.admin('close')).phase,'closed');});
  await assert.rejects(k.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
  assert.equal(g.maps[V].size,0);assert.equal(g.maps[J].get(R).payload.phase,'closed');
+});
+
+const preparedOpts={...qaOpts,sites:[SITE,QA_SITE_B],prepared:true};
+test('D35 R65B2: prepared settings provider selects two site permits and completes signed workflow through admin transport',async()=>{
+ const a=fixture(),b=fixture(other),x=r6(a,'1.2.3',preparedOpts),y=r6(b,'1.2.3',{...preparedOpts,cloudId:QA_SITE_B,keys:x.keys,settings:x.settings});
+ for(const h of [x,y]){
+  assert.equal((await h.capture()).phase,'captured');
+  const invoke=(op,payload)=>h.call(op,payload).run();
+  const status=()=>nativeQaAdmin(invoke,{action:'status'});
+  assert.equal((await status()).phase,'captured');
+  for(const [action,phase] of [['prepare','frozen'],['open','open']]){
+   const q=parseNativeQaAdminPayload(JSON.stringify({action,envelopes:h.envelope(action)}));
+   assert.equal((await nativeQaAdmin(invoke,q)).phase,phase);assert.equal((await status()).phase,phase);
+  }
+ }
+ assert.notEqual(a.maps[J].get(B).payload.capture.payload.permitDigest,b.maps[J].get(B).payload.capture.payload.permitDigest);
+ assert.equal((await x.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run()).review.revision,1);
+ assert.equal(b.maps[V].size,0);
+ assert.equal((await nativeQaAdmin((op,p)=>x.call(op,p).run(),{action:'close',envelopes:x.envelope('close')})).phase,'closed');
+ await assert.rejects(x.call('getReview',{issueKey:'QA-1'}).run(),r6Held);
+ assert.equal(a.maps[V].get('review:1').revision,'1');
+});
+test('D35 R65B2: missing, oversized, noncanonical, private or repeated anchor settings deny before I/O',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',preparedOpts),original=structuredClone(h.settings);
+ for(const change of [s=>delete s.D35_QA_CONFIG,s=>s.EXTRA='bad',s=>s.D35_QA_CONFIG=' '+s.D35_QA_CONFIG,
+ s=>s.D35_QA_CONFIG='x'.repeat(3073),s=>s.D35_QA_RELEASE_PUBLIC=h.keys[0].privateKey.export({type:'pkcs8',format:'pem'}),
+ s=>s.D35_QA_CLOSE_PUBLIC=s.D35_QA_RELEASE_PUBLIC,s=>s.D35_QA_CAPTURE_B=s.D35_QA_CAPTURE_A,
+ s=>s.D35_QA_CAPTURE_A=JSON.stringify({...JSON.parse(s.D35_QA_CAPTURE_A),signature:'a'.repeat(86)})]){
+  Object.assign(h.settings,original);delete h.settings.EXTRA;change(h.settings);await assert.rejects(h.capture(),r6Held);
+ }
+ assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65B2: signed permits must share artifact and bind exact site, config, environment and distinct nonce',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',preparedOpts),old=h.settings.D35_QA_CAPTURE_B;
+ const a=JSON.parse(JSON.parse(h.settings.D35_QA_CAPTURE_A).statement),b=JSON.parse(JSON.parse(old).statement);
+ for(const changes of [{cloudId:SITE},{environmentId:other},{configDigest:'d'.repeat(64)},{nonce:a.nonce},{commit:'d'.repeat(40)},{buildDigest:'d'.repeat(64)}]){
+  h.settings.D35_QA_CAPTURE_B=JSON.stringify(h.sealPermit({...b,...changes}));await assert.rejects(h.capture(),r6Held);
+ }
+ assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65B2: provider immutable snapshot and invocation withdrawal latch',()=>{
+ const f=fixture(),h=r6(f,'1.2.3',preparedOpts),q=h.call('getReview',{issueKey:'QA-1'}),c=q.j.r.context;
+ const settings=structuredClone(h.settings),opts={isolated:true,readSettings:()=>structuredClone(settings),getContext:()=>c,clock:()=>1000000};
+ assert.throws(()=>createD35PreparedQaProvider({...opts,isolated:false}),/D35_QA_PROVIDER_HELD/);
+ const p=createD35PreparedQaProvider(opts);const first=p.readConfig();first.sites.pop();assert.equal(p.readConfig().sites.length,2);
+ const grant=p.readPermit();grant.signature='x';assert.notEqual(p.readPermit().signature,'x');
+ const orig=settings.D35_QA_CAPTURE_B;settings.D35_QA_CAPTURE_B='bad';assert.throws(()=>p.readConfig(),/D35_QA_PROVIDER_HELD/);
+ settings.D35_QA_CAPTURE_B=orig;assert.throws(()=>p.readPermit(),/D35_QA_PROVIDER_HELD/);
+ const p2=createD35PreparedQaProvider(opts);c.invocationId=randomUUID();assert.throws(()=>p2.readPermit(),/D35_QA_PROVIDER_HELD/);
+});
+test('D35 R65B2: revoked source during Jira response prevents write, expired capture does not permit recapture',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',preparedOpts);await h.capture();await h.admin('prepare');await h.admin('open');
+ const n=f.tx(),q=h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}});
+ q.j.transform(()=>{h.settings.D35_QA_CAPTURE_B='withdrawn';return null;});await assert.rejects(q.run(),r6Held);
+ assert.equal(f.tx(),n);assert.equal(f.maps[V].size,0);
+ const g=fixture(),k=r6(g,'1.2.3',preparedOpts),e=JSON.parse(JSON.parse(k.settings.D35_QA_CAPTURE_A).statement);
+ k.settings.D35_QA_CAPTURE_A=JSON.stringify(k.sealPermit({...e,issuedAt:0,expiresAt:999999}));
+ await assert.rejects(k.capture(),r6Held);assert.equal(g.reads(),0);assert.equal(g.tx(),0);
+});
+test('D35 R65B2: admin client validates explicit result, sanitizes errors and never retries or uses a forged actor',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',preparedOpts);await h.capture();
+ const q={action:'prepare',envelopes:h.envelope('prepare')};
+ for(const raw of ['{}','{"action":"prepare","action":"close"}',JSON.stringify({...q,actor:A}),JSON.stringify({action:'close',envelopes:q.envelopes}),'x'.repeat(49153)])assert.throws(()=>parseNativeQaAdminPayload(raw),/NATIVE_QA_ADMIN_HELD/);
+ let calls=0;await assert.rejects(nativeQaAdmin(async()=>{calls++;throw Error('PRIVATE-SENTINEL');},q),{message:'NATIVE_QA_ADMIN_HELD'});assert.equal(calls,1);
+ await assert.rejects(nativeQaAdmin(async()=>({phase:'frozen',releaseReady:true,rightsComplete:false}),q),/NATIVE_QA_ADMIN_HELD/);
+ await assert.rejects(nativeQaAdmin((op,p)=>h.call(op,p,false).run(),q),/NATIVE_QA_ADMIN_HELD/);assert.equal(f.tx(),1);
+ assert.equal((await nativeQaAdmin((op,p)=>h.call(op,p).run(),q)).phase,'frozen');
 });

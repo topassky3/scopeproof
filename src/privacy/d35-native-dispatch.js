@@ -101,8 +101,8 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
   if(entry==='scheduled')fail(); // no ordinary reporting or successful audit claim
   if(entry==='installation'){
    if(start.moduleKey!=='scopeproof-install-capture'||event?.id!==start.installationId||event?.app?.id!==APP_ID||event.app.version!==start.version||event.environment!==undefined&&event.environment.id!==start.environmentId)fail();
-   const permit=provider.readPermit?.(),s=signed(permit,release,'scopeproof-native-capture-v2');
-   if(!validNativeCapture(s)||s.environmentId!==start.environmentId||s.cloudId!==start.cloudId||s.configDigest!==digest)fail();
+   const permit=provider.readPermit?.(),s=verifyNativeCaptureEnvelope(permit,release);
+   if(s.environmentId!==start.environmentId||s.cloudId!==start.cloudId||s.configDigest!==digest)fail();
    const check=async()=>{timed(s);if(!equal(provider.readPermit(),permit))fail();};
    await check();const payload={schema:2,kind:'native-install-event-v2',installationId:start.installationId,cloudId:start.cloudId,permitDigest:hash(s),configDigest:digest,environmentId:s.environmentId,version:start.version,commit:s.commit,buildDigest:s.buildDigest,approvalRef:s.approvalRef};
    const existing=await get(B);if(!absent(existing)){if(!rowOK(existing)||existing.revision!=='0'||!equal(existing.payload,payload))fail();await observe({[B]:existing});await check();return summary('captured');}
@@ -179,4 +179,13 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    authorizeActor:async id=>{check();return id===actorId;},verifyEvaluation:async(b,stage)=>equal(b,binding)&&await current(stage)});
   return operation==='listReviews'?result:{...result,d35Mode:'staging-minimized'};
  }catch(e){if(e?.message==='D35_REVIEW_OUTCOME_UNKNOWN_RELOAD')throw Error(e.message);fail();}
+}
+
+ // Shared validators for the isolated prepared provider. No authority is
+ // created here; the hosted default remains null.
+export {identity as nativeDispatchIdentity,configOK as nativeConfigOK};
+export function verifyNativeCaptureEnvelope(envelope,releaseKey){
+ const s=signed(envelope,releaseKey,'scopeproof-native-capture-v2');
+ if(!validNativeCapture(s))fail();
+ return s;
 }
