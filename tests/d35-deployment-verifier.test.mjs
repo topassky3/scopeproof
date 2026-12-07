@@ -13,7 +13,7 @@ const fields=['appId','environmentId','installationId','projectId','projectKey',
 const seal=(s,k=keys)=>{const statement=typeof s==='string'?s:JSON.stringify(s);return {statement,signature:sign(null,Buffer.from(statement),k.privateKey).toString('base64url')};};
 function fixture(closing=false){
  const e={...entry,issues:structuredClone(entry.issues),phase:closing?'close':'evaluate'};
- const context={environmentType:'STAGING',appVersion:e.version,moduleKey:closing?'scopeproof-privacy-audit':'scopeproof-issue',appAri:{appId:APP_ID,toString:()=>`ari:cloud:ecosystem::app/${APP_ID}`},installationAri:{installationId:I,toString:()=>`ari:cloud:ecosystem::installation/${I}`},environmentAri:{environmentId:E,toString:()=>`ari:cloud:ecosystem::environment/${APP_ID}/${E}`}};
+ const context={invocationId:'33333333-3333-4333-8333-333333333333',environmentType:'STAGING',appVersion:e.version,moduleKey:closing?'scopeproof-privacy-audit':'scopeproof-issue',appAri:{appId:APP_ID,toString:()=>`ari:cloud:ecosystem::app/${APP_ID}`},installationAri:{installationId:I,toString:()=>`ari:cloud:ecosystem::installation/${I}`},environmentAri:{environmentId:E,toString:()=>`ari:cloud:ecosystem::environment/${APP_ID}/${E}`}};
  const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[closing?C:K]:JSON.stringify({schema:1,entries:[e]})};
  const a={...e,appId:APP_ID,environmentType:'STAGING',operation:closing?'close':'command',moduleKey:context.moduleKey,writesEnabled:false,releaseReady:false,reportEligible:false,rightsComplete:false,completeInstallation:false};
  const s={schema:1,binding:Object.fromEntries(fields.map(k=>[k,a[k]])),buildTag:'scopeproof-test-build',evidenceDigest:'c'.repeat(64),issuedAt:new Date(now-1000).toISOString(),expiresAt:new Date(now+3600000).toISOString()};
@@ -94,4 +94,14 @@ test('D35 E4B: sanitized failure and no live import or generated trust material'
  const f=fixture();f.deps.readEvidence=async()=>{throw Error('PRIVATE-SENTINEL');};assert.equal(await f.make()(f.a),false);assert.equal(f.calls.length,0);
  for(const p of ['src/index.js','src/privacy/forge-audit.js','src/privacy/forge-installation.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-deployment-verifier|createD35DeploymentVerifier/);
  assert.doesNotMatch(readFileSync(new URL('../src/privacy/d35-deployment-verifier.js',import.meta.url),'utf8'),/BEGIN PRIVATE KEY|generateKeyPair/);
+});
+
+test('D35 E4B: verifier cannot be reused by another invocation or return stale long-running observation',async()=>{
+ const f=fixture(),v=f.make();assert.equal(await v(f.a),true);f.context.invocationId='44444444-4444-4444-8444-444444444444';assert.equal(await v(f.a),false);assert.equal(f.calls.length,1);
+ const slow=fixture();slow.hook(()=>slow.clock(now+30001));assert.equal(await slow.make()(slow.a),false);assert.equal(slow.calls.length,1);
+});
+test('D35 E4B: shared mutable evidence cannot change between checks',async()=>{
+ const f=fixture(),e=seal(f.s);f.deps.readEvidence=async()=>e;
+ f.hook(()=>Object.assign(e,seal({...f.s,buildTag:'other-build'})));
+ assert.equal(await f.make()(f.a),false);
 });

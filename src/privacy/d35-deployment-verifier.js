@@ -54,14 +54,18 @@ function verifyEnvelope(envelope,key,a,now){
 // within that invocation to avoid hundreds of network calls. No automatic
 // retry after a failed check; no storage writes, logs or Jira privilege change.
 export function createD35DeploymentVerifier({getContext,readEvidence,normalPublicKey,closePublicKey,asApp,clock=Date.now}={}){
- let cache=null,lastClock=-1,held=false;
+ let cache=null,lastClock=-1,held=false,invocationId;
+ const context=()=>{
+  const c=getContext();if(!uuid(c?.invocationId)||invocationId!==undefined&&invocationId!==c.invocationId)fail();
+  invocationId=c.invocationId;return c;
+ };
  const time=()=>{
   const n=clock();if(!Number.isSafeInteger(n)||n<0||n<lastClock)fail();lastClock=n;return n;
  };
  return async a=>{
   if(held)return false;
   try{
-   if(!admitted(a)||[getContext,readEvidence,asApp,clock].some(f=>typeof f!=='function')||!contextMatches(getContext(),a))fail();
+   if(!admitted(a)||[getContext,readEvidence,asApp,clock].some(f=>typeof f!=='function')||!contextMatches(context(),a))fail();
    // The close key is independent. It can be used even when the normal
    // evidence is missing/revoked. Equal keys are a configuration failure.
    const closing=a.phase==='close',key=anchor(closing?closePublicKey:normalPublicKey);
@@ -71,9 +75,10 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
     if(other&&key.export({type:'spki',format:'der'}).equals(other.export({type:'spki',format:'der'})))fail();
    }else if(!closing)fail();
    const purpose=closing?'close':'ordinary';
-   const initial=await readEvidence(purpose,structuredClone(binding(a)));
-   const s=verifyEnvelope(initial,key,a,time());
-   if(!contextMatches(getContext(),a))fail();
+   const received=await readEvidence(purpose,structuredClone(binding(a)));
+   const s=verifyEnvelope(received,key,a,time());
+   const initial=structuredClone(received);
+   if(!contextMatches(context(),a))fail();
    const now=time(),scope=JSON.stringify([a.appId,a.environmentId,a.installationId,a.version]);
    if(!cache||cache.scope!==scope||now-cache.at>30000){
     const path='/forge/installation/v1/'+a.appId+'/'+a.environmentId+'/installation/'+a.installationId;
@@ -81,12 +86,12 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
     if(res?.ok!==true||res.status!==200)fail();
     const body=await res.json();
     if(body?.version!==a.version||body?.installationContext?.resourceOwner!=='jira')fail();
-    if(!contextMatches(getContext(),a))fail();
+    if(!contextMatches(context(),a))fail();
     cache={scope,at:now};
    }
    const final=await readEvidence(purpose,structuredClone(binding(a)));
    verifyEnvelope(final,key,a,time());
-   if(!equal(initial,final)||!contextMatches(getContext(),a)||time()>=Date.parse(s.expiresAt))fail();
+   if(!equal(initial,final)||!contextMatches(context(),a)||time()>=Date.parse(s.expiresAt)||time()-cache.at>30000)fail();
    return true;
   }catch{held=true;return false;}
  };
