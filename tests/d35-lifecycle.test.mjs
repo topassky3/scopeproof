@@ -694,3 +694,49 @@ test('D35 R6: prior namespaces held and default hosted provider cannot activate'
  const f=fixture(),h=r6(f);f.maps.kvs.set('historical',{original:true});await assert.rejects(h.capture(),r6Held);assert.equal(f.tx(),0);
  assert.equal(hostedD35Authority(),null);assert.equal(d35StagingSelected(h.env),true);
 });
+
+test('D35 R6: competing signed prepare and open operations admit one winner each',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();
+ for(const kind of ['prepare','open']){
+  const e=h.envelope(kind),runs=await Promise.allSettled([h.call('nativeAdmin',{action:kind,envelopes:e}).run(),h.call('nativeAdmin',{action:kind,envelopes:e}).run()]);
+  assert.equal(runs.filter(r=>r.status==='fulfilled').length,1);
+ }assert.equal(f.maps[J].get(R).payload.phase,'open');assert.equal(f.maps[V].size,0);
+});
+test('D35 R6: selective revalidation and explicit reapproval through signed dispatcher',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();await h.admin('prepare');await h.admin('open');
+ const steps=[...Array.from({length:3},(_,i)=>({...add,title:'Requirement '+(i+1)})),
+ ...Array.from({length:3},(_,i)=>({type:'addEvidence',requirementId:'RQ-0'+(i+1),title:'Passing evidence',result:'passed',url:''})),
+ {type:'approve',note:'Explicit approval'},{type:'publishVersion',requirementId:'RQ-01',title:'Updated requirement'},
+ {type:'addEvidence',requirementId:'RQ-01',title:'Replacement evidence',result:'passed',url:''},{type:'approve',note:'Explicit reapproval'}];
+ const metrics=[];
+ for(let i=0;i<steps.length;i++){
+  const q=h.call('command',{issueKey:'QA-1',command:{...steps[i],expectedRevision:i}},true,i%2?U:A),reads=f.reads(),tx=f.tx(),start=performance.now();
+  const out=await q.run();assert.equal(out.review.revision,i+1);
+  metrics.push({step:i+1,jiraGET:q.j.calls.length,mockStorageReads:f.reads()-reads,transactions:f.tx()-tx,localMs:Math.round((performance.now()-start)*100)/100});
+  if(i===6){assert.equal(out.derived.covered,3);assert.equal(out.derived.status,'approved');}
+  if(i===7){assert.equal(out.derived.covered,2);assert.equal(out.derived.status,'revalidation');assert.equal(planRevalidation(out.review).minimumActions,2);}
+  if(i===8){assert.equal(out.derived.covered,3);assert.equal(out.derived.status,'revalidation');}
+  if(i===9){assert.equal(out.derived.status,'approved');}
+ }
+ assert.ok(metrics.every(m=>m.jiraGET===9&&m.transactions===1));
+ console.log('D35_R6_BUDGET='+JSON.stringify(metrics));
+});
+test('D35 R6: independent close fences prepared write',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();await h.admin('prepare');await h.admin('open');
+ f.hook(async()=>{assert.equal((await h.admin('close')).phase,'closed');});
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ assert.equal(f.maps[V].size,0);assert.equal(f.maps[J].get(R).payload.phase,'closed');
+});
+test('D35 R6: lost response recovered by exact receipt without duplicate transaction',async()=>{
+ const f=fixture(),h=r6(f);
+ for(const action of [()=>h.capture(),()=>h.admin('prepare'),()=>h.admin('open'),()=>h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run()]){
+  const n=f.tx();f.after(()=>{throw Error('PRIVATE-SENTINEL');});await action();assert.equal(f.tx(),n+1);
+ }assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 R6: denied actor, altered version and expired grant withhold review',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();await h.admin('prepare');await h.admin('open');
+ const n=f.tx(),p={issueKey:'QA-1',command:{...add,expectedRevision:0}};
+ await assert.rejects(h.call('command',p,true,DENIED).run(),r6Held);
+ const q=h.call('command',p);q.j.r.context.appVersion='1.2.4';await assert.rejects(q.run(),r6Held);
+ h.provider.clock=()=>2000000;await assert.rejects(h.call('command',p).run(),r6Held);assert.equal(f.tx(),n);
+});

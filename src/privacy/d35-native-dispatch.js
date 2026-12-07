@@ -74,7 +74,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
      if(page.nextCursor!==undefined&&!absent(page.nextCursor)||!equal([...page.keys].sort(),wanted))fail();
     }
     for(const [s,k] of KNOWN_NAMESPACE_KEYS){gate();const v=await obs.read(s,k);if(s==='job'&&Object.hasOwn(expected,k)?!equal(v,expected[k]):!absent(v))fail();}
-    if(!equal(await get(P),expected[P])&&!(absent(await get(P))&&absent(expected[P])))fail();
+    const policy=await get(P);if(!equal(policy,expected[P])&&!(absent(policy)&&absent(expected[P])))fail();
     if(scope){for(const i of scope.issues)for(const s of ['kvs','ces'])if(!absent(await obs.read(s,'review:'+i.id)))fail();
      if(!absent(await obs.read('kvs','project:'+scope.projectId+':issues')))fail();}
    }gate();
@@ -83,7 +83,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    await check();try{await tx.execute();}catch{/* exact readback, no retry */}
    await check();for(const [k,v] of Object.entries(expected))if(!equal(await get(k),v))fail();await check();
   }
-  if(entry==='scheduled'){if(start.moduleKey!=='scopeproof-privacy-audit')fail();return summary('held');}
+  if(entry==='scheduled')fail(); // no ordinary reporting or successful audit claim
   if(entry==='installation'){
    if(start.moduleKey!=='scopeproof-install-capture'||event?.id!==start.installationId||event?.app?.id!==APP_ID||event.app.version!==start.version||event.environment!==undefined&&event.environment.id!==start.environmentId)fail();
    const permit=provider.readPermit?.(),s=signed(permit,release,'scopeproof-native-capture-v1');
@@ -115,7 +115,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    if(![s.receiptToken,s.policyToken,s.controlToken].every(x=>x===null||uuid(x)))fail();
    const binding=await scopeOK(s.scope);return {s,binding};
   }
-  function captureOK(r,s){return rowOK(r)&&r.revision==='0'&&r.payload?.kind==='native-install-event'&&r.payload.installationId===start.installationId&&r.payload.cloudId===start.cloudId&&r.payload.configDigest===digest&&r.payload.environmentId===start.environmentId&&r.payload.version===start.version&&r.payload.commit===s.scope.commit&&r.payload.buildDigest===s.scope.buildDigest&&hex(r.payload.permitDigest,64);}
+  function captureOK(r,s){return rowOK(r)&&r.revision==='0'&&exact(r.payload,['schema','kind','installationId','cloudId','permitDigest','configDigest','environmentId','version','commit','buildDigest'])&&r.payload.schema===1&&r.payload.kind==='native-install-event'&&r.payload.installationId===start.installationId&&r.payload.cloudId===start.cloudId&&r.payload.configDigest===digest&&r.payload.environmentId===start.environmentId&&r.payload.version===start.version&&r.payload.commit===s.scope.commit&&r.payload.buildDigest===s.scope.buildDigest&&hex(r.payload.permitDigest,64);}
   async function policyOK(p,kind,live=true){
    if(!rowOK(p)||p.revision!==(kind==='prepare'?'0':'1')||!exact(p.payload,['schema','envelopes'])||p.payload.schema!==1)fail();
    return grant(p.payload.envelopes,kind,live);
@@ -144,14 +144,14 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
     await commit(guardedJobs(kvs.transact().set(B,next,options(r)).set(R,control,options(undefined)).set(P,policy,options(undefined))),{[B]:next,[R]:control,[P]:policy},check);return summary('frozen');
    }
    const old=await policyOK(p,'prepare',false);
-   if(!d35ControlMatches(c,binding)||c.payload.phase!=='frozen'||s.controlToken!==c.token||s.policyToken!==p.token||!equal(old.binding,binding)||old.s.evidenceDigest!==s.evidenceDigest||r.revision!=='1'||r.payload?.kind!=='native-install-promoted'||!equal(r.payload.binding,binding)||!captureOK(r.payload.capture,s)||old.s.receiptToken!==r.payload.capture.token)fail();
+   if(!d35ControlMatches(c,binding)||c.payload.phase!=='frozen'||s.controlToken!==c.token||s.policyToken!==p.token||!equal(old.binding,binding)||old.s.evidenceDigest!==s.evidenceDigest||r.revision!=='1'||!exact(r.payload,['schema','kind','installationId','binding','capture'])||r.payload.schema!==1||r.payload.kind!=='native-install-promoted'||r.payload.installationId!==start.installationId||!equal(r.payload.binding,binding)||!captureOK(r.payload.capture,s)||old.s.receiptToken!==r.payload.capture.token)fail();
    await observe({[B]:r,[R]:c,[P]:p},s.scope);
    const next=row('1',{...c.payload,phase:'open'}),policy=row('1',{schema:1,envelopes:q.envelopes});
    await commit(guardedJobs(kvs.transact().check(B,options(r)).set(R,next,options(c)).set(P,policy,options(p))),{[B]:r,[R]:next,[P]:policy},check);return summary('open');
   }
   if(!['command','getReview','listReviews'].includes(operation))fail();
   const p=await get(P),{s,binding}=await policyOK(p,'open'),r=await get(B),c=await get(R);
-  if(!rowOK(r)||r.revision!=='1'||r.token!==s.receiptToken||r.payload?.kind!=='native-install-promoted'||!equal(r.payload.binding,binding)||!captureOK(r.payload.capture,s)||!d35ControlMatches(c,binding)||c.payload.phase!=='open')fail();
+  if(!rowOK(r)||r.revision!=='1'||r.token!==s.receiptToken||!exact(r.payload,['schema','kind','installationId','binding','capture'])||r.payload.schema!==1||r.payload.kind!=='native-install-promoted'||r.payload.installationId!==start.installationId||!equal(r.payload.binding,binding)||!captureOK(r.payload.capture,s)||!d35ControlMatches(c,binding)||c.payload.phase!=='open')fail();
   const check=()=>{timed(s);if(request.context.accountId!==actorId)fail();};
   const current=async stage=>{check();if(['entry','commit-confirmed','result','list-final','read-result','recovery'].includes(stage)){
     if(!equal(await get(P),p)||!equal(await get(B),r))fail();

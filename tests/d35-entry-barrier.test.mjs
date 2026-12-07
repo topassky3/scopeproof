@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createD35EntryBarrier,guardD35Resolver} from '../src/privacy/d35-entry-barrier.js';
-import {STAGING_AUTHORITY as K,STAGING_CLOSE_AUTHORITY as C} from '../src/privacy/d35-staging-authority.js';
+import {STAGING_AUTHORITY as K,STAGING_CLOSE_AUTHORITY as C,NATIVE_SELECTOR} from '../src/privacy/d35-staging-authority.js';
 const blocked={message:'D35_STAGING_ACTIVATION_HELD'};
 test('D35 E2: absence retains original handler arguments, result and errors',async()=>{
  const held=createD35EntryBarrier(()=>({})),request={payload:{x:1}};
@@ -59,4 +59,15 @@ test('D35 E2: actual installation handler blocks before capture or historic rout
 test('D35 E2: actual scheduled handler holds rather than reports success, no historical writer',async()=>{
  const m=await load('src/privacy/forge-audit.js',{[C]:'bad',SCOPEPROOF_PRIVACY_MODE:'fixture-report',SCOPEPROOF_JUDGE_AUTHORITY:'x'});
  try{assert.deepEqual(await m.handler(),{statusCode:500});assert.deepEqual(m.calls,[]);}finally{m.dispose();}
+});
+
+test('D35 R6: actual native selector holds all three entrypoints; admin is registered only for native mode',async()=>{
+ const env={[NATIVE_SELECTOR]:'isolated-v1'},r=await load('src/index.js',env);
+ try{assert.deepEqual(Object.keys(r.handler).sort(),['command','evaluationAdmission','getReview','listReviews','nativeAdmin']);
+ for(const f of Object.values(r.handler))await assert.rejects(f({payload:{}}),blocked);
+ assert.deepEqual(r.calls,[]);delete env[NATIVE_SELECTOR];await assert.rejects(r.handler.nativeAdmin({payload:{}}),blocked);}finally{r.dispose();}
+ for(const path of ['src/privacy/forge-installation.js','src/privacy/forge-audit.js']){
+  const m=await load(path,{[NATIVE_SELECTOR]:'isolated-v1'});
+  try{if(path.endsWith('forge-audit.js'))assert.deepEqual(await m.handler(),{statusCode:500});else await assert.rejects(m.handler({}),blocked);assert.deepEqual(m.calls,[]);}finally{m.dispose();}
+ }
 });

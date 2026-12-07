@@ -1,3 +1,4 @@
+import {NATIVE_SELECTOR} from './privacy/d35-staging-authority.js';
 import {createD35EntryBarrier,guardD35Resolver,runD35Hosted} from './privacy/d35-entry-barrier.js';
 import ResolverModule from '@forge/resolver';
 import api, { route, getAppContext } from '@forge/api';
@@ -101,5 +102,5 @@ register('listReviews', async ({payload}) => {
 }
 // Read-only synthetic admission is separate from all historical routes.
 register('evaluationAdmission', request => admitEvaluation({api, route, getContext:getAppContext, getEnv:()=>process.env}, request));
-register('nativeAdmin',()=>{throw Error('D35_STAGING_ACTIVATION_HELD');});
+if(Object.hasOwn(process.env,NATIVE_SELECTOR))register('nativeAdmin',()=>{throw Error('D35_STAGING_ACTIVATION_HELD');});
 export const handler = resolver.getDefinitions();
