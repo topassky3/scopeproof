@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
+import {NATIVE_POLICY_KEY} from '../src/privacy/d35-native-dispatch.js';
+import {NATIVE_SELECTOR} from '../src/privacy/d35-staging-authority.js';
+import {createHash} from 'node:crypto';
 import {runD35NativeExperiment} from '../src/privacy/d35-native-experiment.js';
 import {createD35VersionBroker} from '../src/privacy/d35-version-broker.js';
 import {sameRecordValue as exactRecord} from '../src/shared/record-equality.js';
@@ -624,4 +627,70 @@ test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
  assert.equal(hostedD35Authority(),null);
  for(const p of ['src/index.js','src/privacy/forge-installation.js','src/privacy/forge-audit.js','src/privacy/d35-hosted-dispatch.js','manifest.yml'])
   assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/NATIVE_R5B|d35-native-experiment/);
+});
+
+function r6(f){
+ const keys=['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
+ const config={sites:[SITE],actors:[A,U],knownIdentifiers:[A,U,DENIED],approvedText:approved};
+ const seal=(v,i,d)=>{const statement=JSON.stringify(v);return {statement,signature:sign(null,Buffer.from(d+'\n'+statement),keys[i].privateKey).toString('base64url')};};
+ const permit={schema:1,appId:APP_ID,environmentId:E,cloudId:SITE,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),version:'1.2.3',approvalRef:'D35-SYNTHETIC-001',nonce:randomUUID(),issuedAt:now-1,expiresAt:now+600000};
+ const provider={isolated:true,clock:()=>now,readConfig:()=>structuredClone(config),readPermit:()=>seal(permit,0,'scopeproof-native-capture-v1')};
+ for(const [i,n] of ['release','ordinary','close'].entries())provider[n+'PublicKey']=keys[i].publicKey.export({type:'spki',format:'pem'});
+ const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[NATIVE_SELECTOR]:'isolated-v1'};
+ const site=c=>{c.invocationId=randomUUID();c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId:SITE,toString:()=> 'ari:cloud:jira::site/'+SITE}]};return c;};
+ const dispatch=createD35HostedDispatch(async()=>({native:provider}));
+ const capture=()=>{const r=f.request('capture');r.event.app.version=r.context.appVersion;return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>siteOnce(r.context),getEnv:()=>env});};
+ function siteOnce(c){return c.invocationId?c:site(c);}
+ const call=(operation,payload,admin=true,actor=A)=>{
+  const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;site(j.r.context);
+  j.transform((path,body)=>path.includes('permissions=ADMINISTER')?{body:{permissions:{ADMINISTER:{havePermission:admin}}}}:null);
+  return {j,run:()=>dispatch(j.deps,{entry:'resolver',operation,request:j.r.request,getContext:()=>j.r.context,getEnv:()=>env})};
+ };
+ const envelope=(kind,changes={})=>{
+  const r=f.request('evaluate'),scope=JSON.parse(r.env[K]).entries[0];
+  const s={schema:1,kind,scope,cloudId:SITE,configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),evidenceDigest:'c'.repeat(64),
+   receiptToken:kind==='close'?null:f.maps[J].get(B)?.token??null,policyToken:kind==='close'?null:f.maps[J].get(NATIVE_POLICY_KEY)?.token??null,controlToken:f.maps[J].get(R)?.token??null,issuedAt:now-1,expiresAt:now+600000,...changes};
+  return kind==='close'?{close:seal(s,2,'scopeproof-native-close-v1')}:{release:seal(s,0,'scopeproof-native-release-v1'),ordinary:seal(s,1,'scopeproof-native-policy-v1')};
+ };
+ const admin=(kind,changes,allowed=true)=>call('nativeAdmin',{action:kind,envelopes:envelope(kind,changes)},allowed).run();
+ return {capture,admin,call,envelope,provider,env};
+}
+const r6Held=/D35_STAGING_ACTIVATION_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/;
+test('D35 R6: full native lifecycle with independent signatures and preserved review',async()=>{
+ const f=fixture(),h=r6(f);assert.equal((await h.capture()).phase,'captured');assert.equal(f.maps[V].size,0);
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ assert.equal((await h.admin('prepare')).phase,'frozen');
+ assert.equal((await h.admin('open')).phase,'open');
+ const c=await h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run();assert.equal(c.review.revision,1);
+ assert.deepEqual((await h.call('getReview',{issueKey:'QA-1'}).run()).review,c.review);
+ assert.equal((await h.call('listReviews',{projectKey:'QA'}).run()).length,1);
+ assert.equal((await h.admin('close')).phase,'closed');
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:1}}).run(),r6Held);
+ assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 R6: denied admin, wrong site, receipt and signature never prepare',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();const n=f.tx();
+ await assert.rejects(h.admin('prepare',{},false),r6Held);
+ await assert.rejects(h.admin('prepare',{cloudId:other}),r6Held);
+ await assert.rejects(h.admin('prepare',{receiptToken:randomUUID()}),r6Held);
+ const e=h.envelope('prepare');e.ordinary.signature='a'.repeat(86);
+ await assert.rejects(h.call('nativeAdmin',{action:'prepare',envelopes:e}).run(),r6Held);assert.equal(f.tx(),n);
+});
+test('D35 R6: same logical issue in separate installation, foreign policy rejected',async()=>{
+ const a=fixture(),b=fixture(other),x=r6(a),y=r6(b);
+ for(const h of [x,y]){await h.capture();await h.admin('prepare');await h.admin('open');}
+ await x.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run();
+ assert.equal(b.maps[V].size,0);
+ b.maps[J].set(NATIVE_POLICY_KEY,structuredClone(a.maps[J].get(NATIVE_POLICY_KEY)));
+ await assert.rejects(y.call('getReview',{issueKey:'QA-1'}).run(),r6Held);
+});
+test('D35 R6: policy token race fences write and independent close survives missing ordinary policy',async()=>{
+ const f=fixture(),h=r6(f);await h.capture();await h.admin('prepare');await h.admin('open');
+ f.hook(()=>{f.maps[J].get(NATIVE_POLICY_KEY).token=randomUUID();});
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);assert.equal(f.maps[V].size,0);
+ f.maps[J].delete(NATIVE_POLICY_KEY);assert.equal((await h.admin('close')).phase,'closed');
+});
+test('D35 R6: prior namespaces held and default hosted provider cannot activate',async()=>{
+ const f=fixture(),h=r6(f);f.maps.kvs.set('historical',{original:true});await assert.rejects(h.capture(),r6Held);assert.equal(f.tx(),0);
+ assert.equal(hostedD35Authority(),null);assert.equal(d35StagingSelected(h.env),true);
 });

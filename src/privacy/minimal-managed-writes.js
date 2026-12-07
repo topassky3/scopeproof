@@ -52,7 +52,7 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
 
 // Shared transaction engine. Staging is a separate, still-unwired candidate
 // with a pinned install receipt and explicit immutable target.
-function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate,nativeExperiment},binding,staging=false){
+function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate,nativeExperiment,nativeFence},binding,staging=false){
  const optimized=staging&&nativeExperiment===NATIVE_R5B;
  let snapshot,finished=false;
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo, missing=FilterConditions?.notExists;
@@ -67,14 +67,16 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
  async function receipt(){
    if(!staging)return;
    const row=await safeRead(()=>control().get(BOOTSTRAP_KEY));
-   if(!d35ReceiptMatches(row,binding)||pinnedReceipt&&!sameRecordValue(row,pinnedReceipt))fail('MINIMAL_TX_RECEIPT_CONFLICT');
+   if(!(nativeFence?sameRecordValue(row,nativeFence.receipt):d35ReceiptMatches(row,binding))||pinnedReceipt&&!sameRecordValue(row,pinnedReceipt))fail('MINIMAL_TX_RECEIPT_CONFLICT');
    if(!pinnedReceipt)pinnedReceipt=structuredClone(row);
+   if(nativeFence&&!sameRecordValue(await safeRead(()=>control().get(nativeFence.key)),nativeFence.policy))fail('MINIMAL_TX_POLICY_CONFLICT');
    for(const k of otherJobs)if(!absent(await safeRead(()=>control().get(k))))fail('MINIMAL_TX_CONTROL_INVALID');
  }
  function fence(tx){
    if(!staging)return tx;
    if(!pinnedReceipt)fail('MINIMAL_TX_RECEIPT_CONFLICT');
    tx=tx.check(BOOTSTRAP_KEY,{entityName:JOB,conditions:condition(pinnedReceipt.revision,pinnedReceipt.token)});
+   if(nativeFence)tx=tx.check(nativeFence.key,{entityName:JOB,conditions:condition(nativeFence.policy.revision,nativeFence.policy.token)});
    for(const k of otherJobs)tx=tx.check(k,{entityName:JOB,conditions:new Filter().and('revision',missing.call(FilterConditions))});
    return tx;
  }
@@ -173,6 +175,7 @@ function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidat
      await gate('result');
      if(!sameRecordValue(await safeRead(()=>control().get(BOOTSTRAP_KEY)),pinnedReceipt)||
         !sameRecordValue(await safeRead(()=>control().get(CONTROL_KEY)),registry))fail('MINIMAL_TX_CONTROL_CHANGED');
+     if(nativeFence&&!sameRecordValue(await safeRead(()=>control().get(nativeFence.key)),nativeFence.policy))fail('MINIMAL_TX_POLICY_CONFLICT');
      await gate('read-result');
    },
    async listAuthorized({context,projectKey}={}, {authorizeProject,lookupIssue}={}){

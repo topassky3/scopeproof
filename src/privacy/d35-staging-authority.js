@@ -3,6 +3,7 @@
 // proof of deployment, fresh storage, legal compliance or writer exclusion.
 import {APP_ID} from './fresh-installation.js';
 import {sameRecordValue} from '../shared/record-equality.js';
+export const NATIVE_SELECTOR='SCOPEPROOF_D35_NATIVE';
 export const STAGING_AUTHORITY='SCOPEPROOF_D35_STAGING_AUTHORITY';
 export const STAGING_PROVISION='SCOPEPROOF_D35_STAGING_PROVISION';
 export const STAGING_CLOSE_AUTHORITY='SCOPEPROOF_D35_STAGING_CLOSE_AUTHORITY';
@@ -20,7 +21,7 @@ const fail=()=>{throw Error('D35_STAGING_AUTHORITY_BLOCKED');};
 const fields=['installationId','environmentId','projectId','projectKey','issues','phase','commit','buildDigest','version','approvalRef'];
 const controlModules=Object.freeze({capture:'scopeproof-install-capture',prepare:'scopeproof-privacy-audit',open:'scopeproof-privacy-audit',observe:'scopeproof-privacy-audit',close:'scopeproof-privacy-audit'});
 export function d35StagingSelected(env){
- return own(env,STAGING_AUTHORITY)||own(env,STAGING_CLOSE_AUTHORITY)||own(env,STAGING_PROVISION);
+ return own(env,NATIVE_SELECTOR)||own(env,STAGING_AUTHORITY)||own(env,STAGING_CLOSE_AUTHORITY)||own(env,STAGING_PROVISION);
 }
 function validEntry(e,close){
  if(!exact(e,fields)||!uuid(e.installationId)||!uuid(e.environmentId)||!numeric(e.projectId)||!project(e.projectKey)||
