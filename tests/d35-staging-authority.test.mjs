@@ -56,7 +56,7 @@ test('D35 E1: authority and context rechecked after async verification; error sa
  for(const kind of ['close','retarget','context']){const v=env(),c=context();await denied(request(v,c,'command',async()=>{if(kind==='close')v[C]=encode([{...entry,phase:'close'}]);if(kind==='retarget')v[K]=encode([{...entry,buildDigest:'c'.repeat(64)}]);if(kind==='context')c.moduleKey='scopeproof-privacy-audit';return true;}));}
  await denied(request(env(),context(),'command',async()=>{throw Error('PRIVATE-SENTINEL');}));
 });
-test('D35 E1: live handlers and minimal actor guard remain unwired',()=>{
+test('D35 E1: live authority and minimal actor activation remain unwired',()=>{
  for(const p of ['src/index.js','src/privacy/forge-audit.js','src/privacy/forge-installation.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-staging-authority|SCOPEPROOF_D35_STAGING_/);
  assert.match(readFileSync(new URL('../src/privacy/actor-mode.js',import.meta.url),'utf8'),/MINIMAL_LIVE_ACTIVATION_NOT_APPROVED/);
 });

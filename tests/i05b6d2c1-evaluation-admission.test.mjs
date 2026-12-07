@@ -51,6 +51,6 @@ test('D2C1 rechecks authority after issue and permission responses',async()=>{
 });
 test('D2C1 resolver passes only trusted runtime and read-only dependencies; no storage or commands in admission',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
- assert.match(read('src/index.js'),/resolver\.define\('evaluationAdmission', request => admitEvaluation\(\{api, route, getContext:getAppContext, getEnv:\(\)=>process\.env\}, request\)\)/);
+ assert.match(read('src/index.js'),/register\('evaluationAdmission', request => admitEvaluation\(\{api, route, getContext:getAppContext, getEnv:\(\)=>process\.env\}, request\)\)/);
  assert.doesNotMatch(read('src/privacy/evaluation-admission.js'),/\bkvs\b|asApp\(|createEvaluationSession|applyCatalogCommand|\.set\(|\.delete\(/);
 });

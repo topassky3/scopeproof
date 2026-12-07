@@ -1,3 +1,4 @@
+import {createD35EntryBarrier} from './d35-entry-barrier.js';
 import { getAppContext } from '@forge/api';
 import { kvs,Filter,FilterConditions } from '@forge/kvs';
 import { judgeModeSelected,runJudgeCapture } from './judge-runtime.js';
@@ -6,7 +7,9 @@ import { CONTROL_KEY } from './managed-writes.js';
 
 // Dedicated lifecycle trigger, inert outside the explicit frozen staging mode.
 // No real account reporting, registry initialization or removal is performed.
+const d35Held=createD35EntryBarrier(()=>process.env);
 export async function handler(event){
+  if(d35Held())throw Error('D35_STAGING_ACTIVATION_HELD');
   if(judgeModeSelected(process.env)){
     try{
       const result=await runJudgeCapture({kvs,Filter,FilterConditions},event,getAppContext(),process.env);

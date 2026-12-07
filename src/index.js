@@ -1,3 +1,4 @@
+import {createD35EntryBarrier,guardD35Resolver} from './privacy/d35-entry-barrier.js';
 import ResolverModule from '@forge/resolver';
 import api, { route, getAppContext } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
@@ -15,10 +16,13 @@ import { admitEvaluation } from './privacy/evaluation-admission.js';
 // Unwrap its default export before constructing it (Node/Forge interop).
 const Resolver = ResolverModule.default ?? ResolverModule;
 const resolver = new Resolver();
+const d35Held=createD35EntryBarrier(()=>process.env);
+const d35AtRegistration=d35Held();
+const register=(name,fn)=>resolver.define(name,guardD35Resolver(d35Held,fn));
 const validKey = (key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(key);
-const actorMode = resolveActorMode(process.env); // live minimal activation explicitly blocked
-const writeMode = resolvePrivacyWriteMode(process.env);
-const store = createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:writeMode==='managed'}), {actorMode,writeMode});
+const actorMode = d35AtRegistration ? 'named' : resolveActorMode(process.env); // live minimal activation explicitly blocked
+const writeMode = d35AtRegistration ? 'frozen' : resolvePrivacyWriteMode(process.env);
+const store = d35AtRegistration ? null : createReviewStore(createCesAdapter({kvs, Filter, FilterConditions, managed:writeMode==='managed'}), {actorMode,writeMode});
 
 async function jiraIssue(issueKey) {
   const key = String(issueKey ?? '').trim().toUpperCase();
@@ -34,34 +38,36 @@ async function jiraIssue(issueKey) {
 // Only an explicit server-side staging QA configuration selects the catalog.
 // No payload, browser flag or actor mode can select the writer.
 const catalogQaSelected = process.env.SCOPEPROOF_CATALOG_QA_MODE !== undefined || process.env.SCOPEPROOF_CATALOG_QA_TARGET !== undefined;
-if (judgeModeSelected(process.env)) {
+if (d35AtRegistration) {
+  for (const name of ['getReview','command','listReviews']) register(name,()=>{throw Error('D35_STAGING_ACTIVATION_HELD');});
+} else if (judgeModeSelected(process.env)) {
   for (const name of ['getReview','command','listReviews']) {
-    resolver.define(name, async request => {
+    register(name, async request => {
       const handlers=createJudgeRuntimeHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);
       return handlers[name](request);
     });
   }
 } else if (releaseQaSelected(process.env)) {
   for (const name of ['getReview','command','listReviews']) {
-    resolver.define(name, async request => {
+    register(name, async request => {
       const handlers=createReleaseQaHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);
       return handlers[name](request);
     });
   }
 } else if (catalogQaSelected) {
   for (const name of ['getReview','command','listReviews']) {
-    resolver.define(name, async request => {
+    register(name, async request => {
       const handlers=createCatalogQaHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);
       return handlers[name](request);
     });
   }
 } else {
-resolver.define('getReview', async ({payload}) => {
+register('getReview', async ({payload}) => {
   const issue = await jiraIssue(payload.issueKey);
   return store.getReview(issue);
 });
 
-resolver.define('command', createAuthorizedCommand({jiraIssue, store,
+register('command', createAuthorizedCommand({jiraIssue, store,
   authorizeWrite: issue => assertRuntimeWriteAllowed({context:getAppContext(), env:process.env, issue,
     readReceipt:key=>kvs.entity('scopeproof-privacy-job').get(key)}),
   async hasEditPermission(issue) {
@@ -70,7 +76,7 @@ resolver.define('command', createAuthorizedCommand({jiraIssue, store,
   }
 }));
 
-resolver.define('listReviews', async ({payload}) => {
+register('listReviews', async ({payload}) => {
   const projectKey = String(payload.projectKey ?? '').trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]{0,30}$/.test(projectKey)) throw new Error('INVALID_PROJECT_KEY');
   const res = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}`);
@@ -93,5 +99,5 @@ resolver.define('listReviews', async ({payload}) => {
 });
 }
 // Read-only synthetic admission is separate from all historical routes.
-resolver.define('evaluationAdmission', request => admitEvaluation({api, route, getContext:getAppContext, getEnv:()=>process.env}, request));
+register('evaluationAdmission', request => admitEvaluation({api, route, getContext:getAppContext, getEnv:()=>process.env}, request));
 export const handler = resolver.getDefinitions();
