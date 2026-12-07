@@ -1,4 +1,4 @@
-// Prospective self-service catalog evaluation. Not wired to the Forge handlers.
+// Opt-in synthetic catalog evaluation candidate; public distribution is not approved.
 // No legacy migration, named actors, public release approval or privacy exemption.
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -93,14 +93,27 @@ export function createFinalEvaluationHandlers(deps,context,env){
   };
   const store=createCatalogStore(io,{writeMode:'isolated-test',authorizeWrite:async()=>{await x.state();return true;}});
   const handlers=createCatalogResolverHandlers({...deps,store});
+  const isAdmin=async()=>{
+    const response=await deps.api.asUser().requestJira(deps.route`/rest/api/3/mypermissions?permissions=ADMINISTER`);
+    return response.ok&&(await response.json())?.permissions?.ADMINISTER?.havePermission===true;
+  };
   return {
+    async getEvaluationStatus(request){
+      authenticated(request);
+      if(!exact(request.payload,[]))fail();
+      try{
+        await x.readReceipt();
+        const control=await x.jobs().get(EVAL_CONTROL);
+        if(control==null)return {state:'pending',canStart:await isAdmin()};
+        await x.state();return {state:'active',canStart:false};
+      }catch{return {state:'held',canStart:false};}
+    },
     async startEvaluation(request){
       authenticated(request);
       if(!exact(request.payload,['syntheticOnly'])||request.payload.syntheticOnly!==true)fail();
-      const response=await deps.api.asUser().requestJira(deps.route`/rest/api/3/mypermissions?permissions=ADMINISTER`);
-      if(!response.ok||(await response.json())?.permissions?.ADMINISTER?.havePermission!==true)fail();
+      if(!await isAdmin())fail();
       const receipt=await x.readReceipt(),old=await x.jobs().get(EVAL_CONTROL);
-      if(old!=null){if(!x.controlOK(old))fail();return {enabled:true};}
+      if(old!=null){await x.state();return {enabled:true};}
       // Observation only, not proof of completeness. Never use an index
       // as permission to read, alter or erase an older record.
       const seen=async()=>{
@@ -108,7 +121,7 @@ export function createFinalEvaluationHandlers(deps,context,env){
         const keys=p=>Array.isArray(p?.results)&&p.nextCursor===undefined?p.results.map(r=>r?.key).sort():null;
         if(!equal(keys(pages[0]),[])||!equal(keys(pages[1]),[])||!equal(keys(pages[2]),[EVAL_RECEIPT]))fail();
       };
-      await seen();await x.noOld();if(!equal(receipt,await x.readReceipt()))fail();
+      await seen();await x.noOld();if(!equal(receipt,await x.readReceipt())||!await isAdmin())fail();
       const control={revision:'0',token:randomUUID(),payload:{schema:1,kind:'final-evaluation',identity:x.id,phase:'open',keys:[]}};
       try{await x.fence(receipt).set(EVAL_CONTROL,control,{entityName:JOB,conditions:x.absent()}).execute();}catch{/* exact readback only */}
       if(!equal((await x.state()).control,control))fail();

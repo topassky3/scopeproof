@@ -83,3 +83,17 @@ test('no accidental development activation, conflicting config, or wrong module'
  m.context.environmentType='STAGING';
  assert.throws(()=>createFinalEvaluationHandlers(m.deps,m.context,{...env,SCOPEPROOF_JUDGE_CAPTURE:'enabled'}));
 });
+
+test('evaluation status: held before receipt; pending admin or nonadmin; active after explicit enable',async()=>{
+ const m=setup();let h=m.handlers();
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'held',canStart:false});
+ m.context.moduleKey='scopeproof-install-capture';await m.capture();h=m.handlers();
+ m.permissions.admin=false;
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'pending',canStart:false});
+ m.permissions.admin=true;
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'pending',canStart:true});
+ await assert.rejects(h.getEvaluationStatus(request({unexpected:true})));
+ await assert.rejects(h.getEvaluationStatus(request({},'')));
+ await start(h);
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'active',canStart:false});
+});

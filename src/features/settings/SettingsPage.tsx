@@ -11,9 +11,9 @@ function PolicyRows({ rows }: { rows: readonly Policy[] }) {
   </dl>;
 }
 
-export function SettingsPage({ preview, catalog = false }: { preview: boolean; catalog?: boolean }) {
+export function SettingsPage({ preview, catalog = false, evaluation = false }: { preview: boolean; catalog?: boolean; evaluation?: boolean }) {
   return <div className="settings-page">
-    {catalog && <Panel title={preview?"Catalog preview policy":"Catalog staging QA policy"}><p>Structured requirements, evidence categories and decisions only. No nominal attribution, copied Jira summary, arbitrary notes or evidence URLs. {preview?'Synthetic local data; Jira authorization and Forge storage are not active.':'Single synthetic issue in Staging; server-gated Jira authorization and Forge storage. Not a public release.'} This is not an anonymization or compliance guarantee.</p></Panel>}
+    {catalog && <Panel title={preview?"Catalog preview policy":evaluation?"Structured evaluation policy":"Catalog staging QA policy"}><p>Structured requirements, evidence categories and decisions only. No nominal attribution, copied Jira summary, arbitrary notes or evidence URLs. {preview?'Synthetic local data; Jira authorization and Forge storage are not active.':evaluation?'Synthetic issues only, up to 20 stored reviews per installation. Jira permissions are checked by the server. Issue/project references and timestamps are retained.':'Single synthetic issue in Staging; server-gated Jira authorization and Forge storage. Not a public release.'} This is not an anonymization or compliance guarantee.</p></Panel>}
     <Panel title="Review policy" aside={<span>Read-only</span>}>
       <p className="muted">These are current application rules, not editable preferences.</p>
       <PolicyRows rows={[
@@ -65,8 +65,8 @@ export function SettingsPage({ preview, catalog = false }: { preview: boolean; c
     </Panel>
     <Panel title="Data management">
       <PolicyRows rows={[
-        ['Data source', preview ? 'Local preview' : 'Forge CES + legacy KVS + Jira'],
-        ['Review storage', preview ? 'Browser local storage' : 'Forge CES (legacy KVS read-only)'],
+        ['Data source', preview ? 'Local preview' : evaluation ? 'Isolated Forge CES + Jira references' : 'Forge CES + legacy KVS + Jira'],
+        ['Review storage', preview ? 'Browser local storage' : evaluation ? 'Forge CES (isolated evaluation namespace)' : 'Forge CES (legacy KVS read-only)'],
         ['Export formats', 'JSON / PDF'],
       ]}/>
       <p>Exports reflect the loaded review. Minimized JSON uses report-local references and omits recorded identities, free text and evidence URLs; it is not anonymous. PDF includes the issue key and dates, omits structured actor identifiers and evidence URLs, but free text may contain sensitive information.</p>
