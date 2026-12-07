@@ -44,6 +44,6 @@ export function parseD35Message(body,now){
  return v;
 }
 export function authenticateD35Message(body,signature,secret,now){
- if(typeof signature!=='string'||! /^[a-f0-9]{64}$/.test(signature)||!timingSafeEqual(Buffer.from(signature,'hex'),Buffer.from(mac(secret,body),'hex')))failWire();
+ if(typeof body!=='string'||Buffer.byteLength(body)>32768||typeof signature!=='string'||! /^[a-f0-9]{64}$/.test(signature)||!timingSafeEqual(Buffer.from(signature,'hex'),Buffer.from(mac(secret,body),'hex')))failWire();
  return parseD35Message(body,now);
 }

@@ -53,7 +53,9 @@ export function createD35RemoteHandler({store,verifyFit,secret,readPermitEnvelop
     const env=await readPermitEnvelope({scope:s,cloudId}),permit=store.readPermit(env);
     if(permit.appId!==APP_ID||permit.environmentId!==s.environmentId||permit.cloudId!==cloudId||permit.version!==s.version)failWire();
     if(action==='permit')value=permit;
-    else{if(!equal(args.binding,{...permit,installationId:s.installationId}))failWire();await gate();value=store.claimPermit(env,args.binding)===true;}
+    else{if(!equal(args.binding,{...permit,installationId:s.installationId}))failWire();await gate();
+     if(!equal(env,await readPermitEnvelope({scope:s,cloudId})))failWire();value=store.claimPermit(env,args.binding)===true;}
+    if(!equal(env,await readPermitEnvelope({scope:s,cloudId})))failWire();
    }else if(action==='receipt'){
     if(!exact(args,['row','binding'])||args.row?.payload?.permit?.cloudId!==cloudId||args.binding?.appId!==APP_ID||
      args.binding.installationId!==s.installationId||args.binding.environmentId!==s.environmentId)failWire();

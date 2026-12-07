@@ -7,7 +7,8 @@ import {generateKeyPairSync,sign,randomUUID,randomBytes} from 'node:crypto';
 import {initializeD35AuthorityStore,openD35AuthorityStore} from '../authority/d35-sqlite-store.mjs';
 import {createD35RemoteHandler,createD35FitVerifier,FIT_JWKS} from '../authority/d35-remote-handler.mjs';
 import {createD35RemoteClient} from '../src/privacy/d35-remote-client.js';
-import {createD35PolicyAuthority} from '../src/privacy/d35-signed-policy.js';
+import {d35ImmutableBinding} from '../src/privacy/d35-lifecycle.js';
+import {createD35RemoteAuthorization,createD35PolicyAuthority} from '../src/privacy/d35-signed-policy.js';
 import {REMOTE_KEY,REMOTE_PATH,makeD35Message} from '../src/privacy/d35-remote-wire.js';
 import {APP_ID} from '../src/privacy/fresh-installation.js';
 const I='11111111-1111-4111-8111-111111111111',E='22222222-2222-4222-8222-222222222222',SITE='33333333-3333-4333-8333-333333333333';
@@ -18,17 +19,19 @@ const scope={appId:APP_ID,environmentId:E,installationId:I,version:'1.2.3'};
 const binding={...scope,projectId:'42',projectKey:'QA',issues:[{id:'1',key:'QA-1'}],commit:'a'.repeat(40),buildDigest:'b'.repeat(64),approvalRef:'D35-SYNTHETIC',phase:'evaluate'};
 function fixture(t){
  const dir=mkdtempSync(join(tmpdir(),'scopeproof-r3b-')),path=join(dir,'authority.sqlite'),secret=randomBytes(32),instanceId=randomUUID();
- let now=1000000,reads=0,calls=0,allowed=true,withdrawn=false,version='1.2.3';
+ let now=1000000,reads=0,calls=0,allowed=true,withdrawn=false,permitWithdrawn=false,version='1.2.3';
  const options={path,instanceId,permitPublicKey:pub(permitKeys),clock:()=>now};
  initializeD35AuthorityStore(options);let store=openD35AuthorityStore(options);
  const context={environmentType:'STAGING',appVersion:scope.version,appAri:{appId:APP_ID,toString:()=>`ari:cloud:ecosystem::app/${APP_ID}`},installationAri:{installationId:I,toString:()=>`ari:cloud:ecosystem::installation/${I}`},environmentAri:{environmentId:E,toString:()=>`ari:cloud:ecosystem::environment/${APP_ID}/${E}`}};
  const fit={iss:'forge/invocation-token',aud:`ari:cloud:ecosystem::app/${APP_ID}`,exp:now/1000+60,nbf:now/1000-1,iat:now/1000-1,jti:'synthetic-jti',app:{id:`ari:cloud:ecosystem::app/${APP_ID}`,installationId:`ari:cloud:ecosystem::installation/${I}`,appVersion:scope.version,environment:{id:`ari:cloud:ecosystem::environment/${E}`,type:'STAGING'},module:{type:'core:endpoint',key:REMOTE_KEY}},context:{cloudId:SITE}};
  const permit={schema:1,appId:APP_ID,environmentId:E,cloudId:SITE,commit:binding.commit,buildDigest:binding.buildDigest,version:scope.version,approvalRef:'D35-PROVISION',nonce:randomUUID(),issuedAt:now-1000,expiresAt:now+600000};
  const statement=b=>({schema:1,binding:b,cloudId:SITE,issuedAt:999000,expiresAt:1600000,evidenceDigest:'c'.repeat(64),fresh:['prepare','open'].includes(b.phase),evaluation:b.phase==='evaluate',receipt:b.phase==='prepare'});
- const policies=createD35PolicyAuthority({normalPublicKey:pub(keys),closePublicKey:pub(close),clock:()=>now,readPolicy:async(p,b)=>withdrawn&&p!=='close'?null:seal(statement(b),p==='close'?close:keys)});
+ const readPolicy=async(p,b)=>withdrawn&&p!=='close'?null:seal(statement(b),p==='close'?close:keys);
+ const readPermitEnvelope=async()=>permitWithdrawn?null:seal(permit,permitKeys);
+ const policies=createD35PolicyAuthority({normalPublicKey:pub(keys),closePublicKey:pub(close),clock:()=>now,readPolicy});
  const deps=()=>({store,secret,clock:()=>now,verifyFit:async token=>{assert.equal(token,'synthetic.fit.token');return structuredClone(fit);},
-  readPermitEnvelope:async()=>seal(permit,permitKeys),readEvidence:async()=>{reads++;return {statement:'synthetic evidence',signature:'synthetic signature'};},
-  authorize:async x=>allowed&&(x.action==='permit'||x.action==='claim'?x.cloudId===SITE:await policies(x))});
+  readPermitEnvelope,readEvidence:async()=>{reads++;return {statement:'synthetic evidence',signature:'synthetic signature'};},
+  authorize:async x=>allowed&&await createD35RemoteAuthorization({store,readPermitEnvelope,readPolicy,normalPublicKey:pub(keys),closePublicKey:pub(close),clock:()=>now})(x)});
  let handler=createD35RemoteHandler(deps());
  const send=async m=>handler({method:'POST',path:REMOTE_PATH,authorization:'Bearer synthetic.fit.token',signature:m.signature,body:m.body});
  const client=()=>createD35RemoteClient({getContext:()=>context,secret,clock:()=>now,invokeRemote:async(key,opt)=>{
@@ -36,7 +39,7 @@ function fixture(t){
   return {ok:out.status===200,status:out.status,json:async()=>out.body};
  },asApp:()=>({async requestAtlassian(path,opt){calls++;assert.equal(opt.method,'GET');return {ok:true,status:200,json:async()=>({version,installationContext:{resourceOwner:'jira'}})};}})});
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
- return {fit,context,secret,permit,send,client,statement,policies,reads:()=>reads,calls:()=>calls,row:()=>store.read(),allow:v=>{allowed=v;},withdraw:()=>{withdrawn=true;},version:v=>{version=v;},restart:()=>{store.close();store=openD35AuthorityStore(options);handler=createD35RemoteHandler(deps());},message:(action,args)=>makeD35Message({scope,action,args,secret,now})};
+ return {fit,context,secret,permit,send,client,statement,policies,reads:()=>reads,calls:()=>calls,row:()=>store.read(),allow:v=>{allowed=v;},withdraw:()=>{withdrawn=true;},withdrawPermit:()=>{permitWithdrawn=true;},version:v=>{version=v;},restart:()=>{store.close();store=openD35AuthorityStore(options);handler=createD35RemoteHandler(deps());},message:(action,args)=>makeD35Message({scope,action,args,secret,now})};
 }
 test('D35 R3B: official FIT library adapter fixes JWKS issuer audience and claims',async()=>{
  const v=createD35FitVerifier({createRemoteJWKSet:url=>{assert.equal(url.href,FIT_JWKS);return 'keyset';},jwtVerify:async(t,k,o)=>{
@@ -80,4 +83,19 @@ test('D35 R3B: no raw ledger endpoint, independent close despite ordinary withdr
  assert.equal(await f.client().versionBroker.observe(binding),null);
  assert.deepEqual(await f.client().versionBroker.observe({...binding,phase:'close'}),a);assert.equal(f.calls(),1);
  assert.throws(()=>f.message('readLedger',{}),/D35_REMOTE_AUTHORITY_HELD/);
+});
+
+test('D35 R3B: capture verifies signed current permit and withdrawal blocks claim',async t=>{
+ const f=fixture(t),c=f.client(),p=await c.readPermit(),b={...p,installationId:I};
+ assert.equal(await c.verifyPermit(b),true);assert.equal(await c.verifyPermit({...b,installationId:randomUUID()}),false);
+ f.withdrawPermit();assert.equal(await c.verifyPermit(b),false);
+ await assert.rejects(f.client().claimPermit(b),/D35_REMOTE_AUTHORITY_HELD/);
+});
+test('D35 R3B: provisional receipt uses pinned full prepare phase and exact immutable binding',async t=>{
+ const f=fixture(t),c=f.client(),p=await c.readPermit();assert.equal(await c.claimPermit({...p,installationId:I}),true);
+ const prepare={...binding,phase:'prepare'},b=d35ImmutableBinding(prepare),row={revision:'0',token:randomUUID(),payload:{schema:1,kind:'d35-provisional-install',installationId:I,permit:p}};
+ assert.equal(await c.verifyProvisionReceipt(row,b),false);
+ await c.readEvidence('ordinary',prepare);assert.equal(await c.verifyProvisionReceipt(row,b),true);
+ assert.equal(await c.verifyProvisionReceipt(row,{...b,projectId:'43'}),false);
+ f.withdraw();assert.equal(await c.verifyProvisionReceipt(row,b),false);
 });

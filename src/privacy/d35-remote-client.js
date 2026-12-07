@@ -1,12 +1,13 @@
 // R3B: backend-only invokeRemote adapter. Unwired; never accepts a browser
 // request or chooses a destination dynamically. No OAuth token forwarding.
 import {APP_ID} from './fresh-installation.js';
+import {d35ImmutableBinding} from './d35-lifecycle.js';
 import {D35_OBSERVATION_MS} from './d35-version-broker.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
 import {REMOTE_KEY,REMOTE_PATH,failWire,exact,contextScope,bound,scopeOf,makeD35Message,uuid} from './d35-remote-wire.js';
 export function createD35RemoteClient({getContext,invokeRemote,asApp,secret,clock=Date.now}={}){
  if([getContext,invokeRemote,asApp,clock].some(f=>typeof f!=='function'))failWire();
- const start=contextScope(getContext());let held=false,last=-1;
+ const start=contextScope(getContext());let held=false,last=-1,selected;
  const time=()=>{const n=clock();if(!Number.isSafeInteger(n)||n<0||n<last)failWire();last=n;return n;};
  const current=()=>{if(!equal(contextScope(getContext()),start))failWire();};
  async function call(action,args){
@@ -38,8 +39,14 @@ export function createD35RemoteClient({getContext,invokeRemote,asApp,secret,cloc
    if(!await confirm(a,item))failWire();return item;
   }catch{held=true;return null;}
  };
- return Object.freeze({readPermit:()=>call('permit',{}),claimPermit:async binding=>await call('claim',{binding})===true,
-  verifyProvisionReceipt:async(row,binding)=>await call('receipt',{row,binding})===true,
-  readEvidence:(purpose,a)=>call('evidence',{purpose,binding:valid(a)}),
+ return Object.freeze({readPermit:()=>call('permit',{}),
+  verifyPermit:async b=>{try{const p=await call('permit',{});return equal(b,{...p,installationId:start.installationId});}catch{return false;}},
+  claimPermit:async binding=>await call('claim',{binding})===true,
+  verifyProvisionReceipt:async(row,binding)=>{
+   try{if(selected?.phase!=='prepare'||!equal(d35ImmutableBinding(selected),binding))return false;
+    return await call('receipt',{row,binding:selected})===true;}catch{return false;}
+  },
+  readEvidence:async(purpose,a)=>{const b=valid(a);if(selected&&!equal(selected,b))failWire();
+   const e=await call('evidence',{purpose,binding:b});selected=structuredClone(b);return e;},
   versionBroker:Object.freeze({observe,confirm})});
 }

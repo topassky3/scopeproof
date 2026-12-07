@@ -40,3 +40,19 @@ export function createD35PolicyAuthority({readPolicy,normalPublicKey,closePublic
   }catch{return false;}
  };
 }
+
+// Capture authority is limited to a current signed permit on the exact FIT
+// site/environment/version. The remote bootstrap supplies the protected
+// evidence source; removing the envelope revokes new requests.
+export function createD35RemoteAuthorization({store,readPermitEnvelope,readPolicy,normalPublicKey,closePublicKey,clock=Date.now}={}){
+ const phaseAuthority=createD35PolicyAuthority({readPolicy,normalPublicKey,closePublicKey,clock});
+ return async x=>{
+  try{
+   if(!['permit','claim'].includes(x.action))return await phaseAuthority(x);
+   const env=await readPermitEnvelope({scope:x.scope,cloudId:x.cloudId}),p=store.readPermit(env);
+   if(p.appId!==x.scope.appId||p.environmentId!==x.scope.environmentId||p.version!==x.scope.version||p.cloudId!==x.cloudId)return false;
+   if(x.action==='claim'&&!equal(x.args.binding,{...p,installationId:x.scope.installationId}))return false;
+   return equal(env,await readPermitEnvelope({scope:x.scope,cloudId:x.cloudId}));
+  }catch{return false;}
+ };
+}
