@@ -93,3 +93,70 @@ test('D35 D5A: live handlers remain unwired and original live minimal gate uncha
  for(const p of ['src/index.js','src/privacy/forge-audit.js','src/privacy/forge-installation.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/isolated-qa-runtime|SCOPEPROOF_OFFLINE_QA/);
  assert.match(readFileSync(new URL('../src/privacy/actor-mode.js',import.meta.url),'utf8'),/MINIMAL_LIVE_ACTIVATION_NOT_APPROVED/);
 });
+
+test('D35 D5B: concurrent initialization has one exact receipt and no overwrite',async()=>{
+ const f=fixture(),other=createIsolatedQaRuntime(f.deps);
+ const outcomes=await Promise.allSettled([f.rt.initialize(),other.initialize()]);
+ assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(f.maps[J].size,1);assert.equal(f.maps[J].get(CONTROL_KEY).revision,'0');
+ assert.equal(f.maps[R].size,0);
+});
+test('D35 D5B: edit revoked before transaction denies write',async()=>{
+ const f=fixture();let commit=false;
+ const base=f.deps.authorizeOperator;
+ f.deps.authorizeOperator=async(stage,binding)=>{if(stage==='review-commit')commit=true;return base(stage,binding);};
+ f.deps.canEdit=async()=>!commit;f.rt=createIsolatedQaRuntime(f.deps);
+ await f.rt.initialize();const before=snapshot(f),n=f.txs();
+ await assert.rejects(()=>cmd(f,0,add),/OUTCOME_UNKNOWN|HELD/);
+ assert.equal(f.txs(),n);assert.deepEqual(snapshot(f),before);
+});
+test('D35 D5B: conflicting config introduced inside issue lookup denies transaction',async()=>{
+ const f=fixture();let commit=false;
+ const base=f.deps.authorizeOperator,lookup=f.deps.lookupIssue;
+ f.deps.authorizeOperator=async(stage,binding)=>{if(stage==='review-commit')commit=true;return base(stage,binding);};
+ f.deps.lookupIssue=async(c,k)=>{if(commit)f.deps.env.SCOPEPROOF_JUDGE_AUTHORITY='unexpected';return lookup(c,k);};
+ f.rt=createIsolatedQaRuntime(f.deps);await f.rt.initialize();
+ const before=snapshot(f),n=f.txs();
+ await assert.rejects(()=>cmd(f,0,add),/OUTCOME_UNKNOWN|HELD/);
+ assert.equal(f.txs(),n);assert.deepEqual(snapshot(f),before);
+});
+test('D35 D5B: withdrawal after commit withholds result and requires explicit reload',async()=>{
+ const f=fixture();await f.rt.initialize();const n=f.txs();
+ f.intercept(()=>{f.edit(false);});
+ await assert.rejects(()=>cmd(f,0,add),{message:'OFFLINE_QA_OUTCOME_UNKNOWN_RELOAD'});
+ assert.equal(f.txs(),n+1);assert.equal(f.maps[R].get('review:1').revision,'1');
+ assert.equal((await get(f)).review.revision,1);
+});
+test('D35 D5B: payload detached before async issue lookup',async()=>{
+ const f=fixture(),p={issueKey:'QA-1',command:{...add,expectedRevision:0}},lookup=f.deps.lookupIssue;
+ f.deps.lookupIssue=async(c,k)=>{p.command.title='PRIVATE changed';p.issueKey='QA-999';return lookup(c,k);};
+ f.rt=createIsolatedQaRuntime(f.deps);await f.rt.initialize();
+ const result=await call(f,'command',p);
+ assert.equal(result.review.requirements[0].title,add.title);
+ assert.equal(result.review.issueKey,'QA-1');
+});
+test('D35 D5B: terminal close requires result authority even on repeated call',async()=>{
+ const f=fixture();let allow=true;const base=f.deps.authorizeOperator;
+ f.deps.authorizeOperator=async(stage,binding)=>stage==='close-result'&&!allow?false:base(stage,binding);
+ f.rt=createIsolatedQaRuntime(f.deps);await f.rt.initialize();await f.rt.close();
+ const n=f.txs(),before=snapshot(f);allow=false;
+ await assert.rejects(()=>f.rt.close(),/AUTHORITY/);assert.equal(f.txs(),n);assert.deepEqual(snapshot(f),before);
+});
+test('D35 D5B: actual minimized PDF bytes render from persisted selective recovery and rejection',async()=>{
+ const f=fixture();await f.rt.initialize();
+ const steps=[...Array.from({length:3},(_,i)=>({type:'addRequirement',title:'Requirement '+(i+1)})),...Array.from({length:3},(_,i)=>({type:'addEvidence',requirementId:'RQ-0'+(i+1),title:'Passing evidence',result:'passed'})),{type:'approve',note:'Explicit approval'},{type:'publishVersion',requirementId:'RQ-01',title:'Updated requirement'},{type:'reject',note:'Rejected for review'}];
+ const [{default:pdfMake},{default:fonts}]=await Promise.all([import('pdfmake/build/pdfmake.js'),import('pdfmake/build/vfs_fonts.js')]);
+ pdfMake.addVirtualFileSystem(fonts);
+ for(let i=0;i<steps.length;i++){
+  await cmd(f,i,steps[i]);
+  if(i<6)continue;
+  const {review,derived}=await get(f),d=buildReportDiagnostic(buildReviewIntelligence(review)),at='2026-12-07T00:00:00.000Z';
+  const def=buildMinimizedPdfDefinition(review,derived,at,d),text=JSON.stringify({content:def.content,info:def.info,footer:def.footer(1,1)});
+  for(const s of [issue.key,issue.summary,A,B,'Passing evidence','Explicit approval','Rejected for review','Updated requirement'])assert.ok(!text.includes(s),s);
+  assert.ok(text.includes('Status: '+derived.status));
+  if(i===7)assert.ok(text.includes('Minimum operations: 2'));
+  const bytes=Buffer.from(await pdfMake.createPdf(def).getBuffer());
+  assert.equal(bytes.subarray(0,5).toString('ascii'),'%PDF-');assert.ok(bytes.length>1000);
+  assert.match(bytes.subarray(-1024).toString('ascii'),/%%EOF/);
+ }
+});

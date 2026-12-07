@@ -20,7 +20,7 @@ const cleanError=()=>fail('OFFLINE_QA_REQUEST_HELD');
 
 export function createIsolatedQaRuntime(deps={}){
  const {offline,scope,env,authorizeOperator,lookupIssue,lookupIssueById,authorizeProject,canEdit,kvs,Filter,FilterConditions,approvedText,knownIdentifiers}=deps;
- if(offline!==true||!select(env)||!/^synthetic:[A-Za-z0-9-]{1,64}$/.test(scope?.installation??'')||!id(scope.projectId)||typeof scope.projectKey!=='string'||!/^[A-Z][A-Z0-9_]{0,30}$/.test(scope.projectKey)||
+ if(offline!==true||!select(env)||typeof scope?.installation!=='string'||!/^synthetic:[A-Za-z0-9-]{1,64}$/.test(scope.installation)||!id(scope.projectId)||typeof scope.projectKey!=='string'||!/^[A-Z][A-Z0-9_]{0,30}$/.test(scope.projectKey)||
  [authorizeOperator,lookupIssue,lookupIssueById,authorizeProject,canEdit].some(f=>typeof f!=='function'))fail('OFFLINE_QA_CONFIGURATION');
  assertPlainMinimalJson(approvedText,257);assertPlainMinimalJson(knownIdentifiers,101);
  if(!Array.isArray(approvedText)||!approvedText.length||approvedText.length>256||!approvedText.every(textOK)||!Array.isArray(knownIdentifiers)||!knownIdentifiers.length||knownIdentifiers.length>100||knownIdentifiers.some(s=>typeof s!=='string'||s.length<8||s.length>128||!s.trim()))fail('OFFLINE_QA_POLICY');
@@ -32,7 +32,7 @@ export function createIsolatedQaRuntime(deps={}){
  const job=()=>kvs.entity(JOB), eq=FilterConditions.equalTo??FilterConditions.equalsTo;
  const cond=row=>new Filter().and('revision',eq.call(FilterConditions,row.revision)).and('token',eq.call(FilterConditions,row.token));
  const absent=new Filter().and('revision',FilterConditions.notExists());
- const readControl=()=>job().get(CONTROL_KEY);
+ const readControl=async()=>{try{return await job().get(CONTROL_KEY);}catch{fail('OFFLINE_QA_CONTROL_READ_HELD');}};
  const control=(phase,revision,keys)=>({revision,token:randomUUID(),payload:{schema:OFFLINE_MINIMAL_SCHEMA,phase,scope:{...binding},keys:[...keys]}});
  function validControl(row){
   try{assertPlainMinimalJson(row,1024);return exact(row,['revision','token','payload'])&&uuid(row.token)&&typeof row.revision==='string'&&/^(0|[1-9][0-9]*)$/.test(row.revision)&&Number.isSafeInteger(Number(row.revision))&&exact(row.payload,['schema','phase','scope','keys'])&&row.payload.schema===OFFLINE_MINIMAL_SCHEMA&&['open','maintenance'].includes(row.payload.phase)&&sameRecordValue(row.payload.scope,binding)&&Array.isArray(row.payload.keys)&&row.payload.keys.length<=20&&row.payload.keys.every(k=>typeof k==='string'&&/^review:[1-9][0-9]{0,47}$/.test(k))&&new Set(row.payload.keys).size===row.payload.keys.length&&sameRecordValue(row.payload.keys,[...row.payload.keys].sort());}catch{return false;}
@@ -46,6 +46,8 @@ export function createIsolatedQaRuntime(deps={}){
   await requireGate('initialize');
   if(await readControl()!=null||!await empty())fail('OFFLINE_QA_NOT_EMPTY');
   await requireGate('initialize-commit');
+  if(await readControl()!=null)fail('OFFLINE_QA_NOT_EMPTY');
+  await requireGate('initialize-commit-confirmed');
   const row=control('open','0',[]);
   // Synthetic mock only. No proof against competing out-of-band writers.
   try{await kvs.transact().set(CONTROL_KEY,row,{entityName:JOB,conditions:absent}).execute();}catch{/* exact readback only */}
@@ -56,7 +58,10 @@ export function createIsolatedQaRuntime(deps={}){
   await requireGate('close');
   const row=await readControl();
   if(!validControl(row))fail('OFFLINE_QA_CONTROL');
-  if(row.payload.phase==='maintenance')return {closed:true,liveWritesEnabled:false};
+  if(row.payload.phase==='maintenance'){
+   await requireGate('close-result');
+   return {closed:true,liveWritesEnabled:false};
+  }
   if(Number(row.revision)===Number.MAX_SAFE_INTEGER)fail('OFFLINE_QA_CONTROL');
   const next=control('maintenance',String(Number(row.revision)+1),row.payload.keys);
   await requireGate('close-commit');
@@ -87,7 +92,9 @@ export function createIsolatedQaRuntime(deps={}){
     if(!await gate('review-'+stage))return false;
     if(!issue)return true;
     const now=safeIssue(await lookupIssue(ctx,issue.key),issue.key);
-    return sameRecordValue(now,issue)&&(!write||await canEdit(ctx,now)===true);
+    if(!sameRecordValue(now,issue)||write&&await canEdit(ctx,now)!==true)return false;
+    // Operator/configuration may change while Jira callbacks are pending.
+    return await gate('review-'+stage+'-confirmed');
    },
    authorizeProject,lookupIssue:async(c,i)=>{
     const row=await lookupIssueById(c,i);
@@ -108,8 +115,9 @@ export function createIsolatedQaRuntime(deps={}){
    await requireGate('resolver');
    const accountId=request?.context?.accountId;
    if(typeof accountId!=='string'||!/^synthetic:[A-Za-z0-9-]{1,64}$/.test(accountId)||!ids.includes(accountId))fail('OFFLINE_QA_AUTH');
-   const ctx=Object.freeze({accountId}),p=request.payload;
-   assertPlainMinimalJson(p,32);
+   const ctx=Object.freeze({accountId});
+   assertPlainMinimalJson(request.payload,32);
+   const p=structuredClone(request.payload);
    if(name==='listReviews'){
     if(!exact(p,['projectKey'])||p.projectKey!==binding.projectKey)fail('OFFLINE_QA_REQUEST');
     return await store(ctx,null,false).listReviews({context:ctx,projectKey:p.projectKey});
@@ -121,11 +129,20 @@ export function createIsolatedQaRuntime(deps={}){
    const s=store(ctx,issue,!!cmd);
    const result=cmd?await s.command(issue,cmd,accountId):await s.getReview(issue);
    // A denied post-commit response does not imply rollback: reload explicitly.
-   await requireGate('resolver-result');
-   if(!sameRecordValue(safeIssue(await lookupIssue(ctx,issue.key),issue.key),issue))fail('OFFLINE_QA_ISSUE');
+   try{
+    await requireGate('resolver-result');
+    const current=safeIssue(await lookupIssue(ctx,issue.key),issue.key);
+    if(!sameRecordValue(current,issue)||cmd&&await canEdit(ctx,current)!==true)fail('OFFLINE_QA_ISSUE');
+    await requireGate('resolver-result-confirmed');
+   }catch{
+    // The store has already confirmed a commit for a command. Do not disclose
+    // its result after revoked authority, and never imply that it rolled back.
+    if(cmd)fail('OFFLINE_QA_OUTCOME_UNKNOWN_RELOAD');
+    cleanError();
+   }
    return result;
   }catch(error){
-   if(error?.message==='COMMIT_OUTCOME_UNKNOWN: Reload before any retry.')throw Error('OFFLINE_QA_OUTCOME_UNKNOWN_RELOAD');
+   if(['COMMIT_OUTCOME_UNKNOWN: Reload before any retry.','OFFLINE_QA_OUTCOME_UNKNOWN_RELOAD'].includes(error?.message))throw Error('OFFLINE_QA_OUTCOME_UNKNOWN_RELOAD');
    cleanError();
   }
  }
