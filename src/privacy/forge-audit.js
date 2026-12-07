@@ -21,10 +21,13 @@ import { runCatalogQaControl } from './catalog-qa-runtime.js';
 import { runClosedCatalogInspection } from './catalog-lifecycle-inventory.js';
 import { releaseQaSelected, runReleaseQaControl } from './catalog-release-runtime.js';
 import { judgeModeSelected, runJudgeControl } from './judge-runtime.js';
+import { finalEvaluationSelected } from './final-evaluation.js';
 
 // No real report or erasure path. Require platform development context and
 // exact installation opt-in for both modes, not merely an environment flag.
 export async function handler() {
+  // Never mix the prospective evaluation namespace with historical privacy/QA writers.
+  if(finalEvaluationSelected(process.env))return {statusCode:204};
   if(judgeModeSelected(process.env)){
     try{
       const result=await runJudgeControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
