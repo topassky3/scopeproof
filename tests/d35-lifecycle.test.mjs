@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
+import {runD35JiraReview} from '../src/privacy/d35-jira-review.js';
 import {runD35Review} from '../src/privacy/d35-review-runtime.js';
 import {planRevalidation} from '../src/revalidation-planner.js';
 import {runD35Lifecycle,D35_CONTROL_SCHEMA} from '../src/privacy/d35-lifecycle.js';
@@ -201,4 +202,104 @@ test('D35 E3B: empty review cannot return approved issue summary containing know
  d.lookupIssue=async()=>({...issue,summary:'PRIVATE SENTINEL'});
  const n=f.reads(),t=f.tx();await assert.rejects(get(f,d),held);await assert.rejects(cmd(f,0,add,d),held);
  assert.equal(f.reads(),n);assert.equal(f.tx(),t);assert.equal(f.maps[V].size,0);
+});
+
+function jiraFixture(f,operation='command',payload={issueKey:'QA-1',command:{...add,expectedRevision:0}}){
+ const calls=[];let browse=true,edit=true,projectBrowse=true,actorAllowed=true,transform,afterResponse;
+ const r=reviewRequest(f,operation,payload);r.request.context.accountType='licensed';
+ const route=(parts,...values)=>parts.reduce((s,p,i)=>s+p+(i<values.length?encodeURIComponent(values[i]):''),'');
+ const api={asApp(){assert.fail('asApp forbidden');},asUser(...args){assert.equal(args.length,0);return {async requestJira(path,options){
+  calls.push({path,options});assert.equal(options.method,'GET');
+  let body,status=200;
+  if(path.startsWith('/rest/api/3/issue/'))body={id:issue.id,key:issue.key,fields:{summary:issue.summary,project:{id:issue.projectId,key:issue.projectKey}}};
+  else if(path.startsWith('/rest/api/3/project/'))body={id:'42',key:'QA'};
+  else if(path.startsWith('/rest/api/3/mypermissions?')){const q=new URL('https://example.test'+path).searchParams;body={permissions:{BROWSE_PROJECTS:{havePermission:q.has('projectId')?projectBrowse:browse},EDIT_ISSUES:{havePermission:edit}}};}
+  else assert.fail('unexpected route '+path);
+  if(transform){const x=transform(path,body);if(x){body=x.body;status=x.status??200;}}
+  return {ok:status===200,status,async json(){if(afterResponse)await afterResponse(path);return structuredClone(body);}};
+ }};}};
+ const deps={...reviewer(f),api,route,lookupIssue:()=>assert.fail('mock fallback'),authorizeProject:()=>assert.fail('mock fallback'),canEdit:()=>assert.fail('mock fallback')};
+ const input={operation,request:r.request,getContext:()=>r.context,getEnv:()=>r.env,verifyDeployment:r.verifyDeployment,verifyEvaluation:r.verifyEvaluation,authorizeActor:async()=>actorAllowed};
+ return {calls,r,deps,input,run:()=>runD35JiraReview(deps,input),browse:v=>{browse=v;},edit:v=>{edit=v;},projectBrowse:v=>{projectBrowse=v;},actor:v=>{actorAllowed=v;},transform:v=>{transform=v;},afterResponse:v=>{afterResponse=v;}};
+}
+const jiraHeld=/D35_JIRA_AUTHORITY_HELD/;
+test('D35 E4A: actual public API adapter persists and reloads through acting-user GETs only',async()=>{
+ const f=fixture();await opened(f);
+ const j=jiraFixture(f),out=await j.run();assert.equal(out.review.revision,1);
+ const read=jiraFixture(f,'getReview',{issueKey:'QA-1'});assert.deepEqual((await read.run()).review,out.review);
+ const listing=jiraFixture(f,'listReviews',{projectKey:'QA'});assert.equal((await listing.run()).length,1);
+ assert.ok(j.calls.some(c=>c.path.includes('issueId=1&permissions=BROWSE_PROJECTS%2CEDIT_ISSUES')));
+ assert.ok(listing.calls.some(c=>c.path.includes('projectId=42&permissions=BROWSE_PROJECTS')));
+ assert.ok([...j.calls,...read.calls,...listing.calls].every(c=>c.options.method==='GET'));
+ assert.ok(!JSON.stringify([...f.maps[V]]).includes(A));
+});
+test('D35 E4A: missing or unlicensed actor, absent verifier and out-of-scope target deny before Jira/storage',async()=>{
+ const f=fixture();await opened(f);const n=f.reads(),tx=f.tx();
+ for(const kind of ['unlicensed','anonymous','actor','verifier','target','payloadActor','production']){
+  const j=jiraFixture(f);
+  if(kind==='unlicensed')j.r.request.context.accountType='customer';
+  if(kind==='anonymous')j.r.request.context.accountId='unidentified';
+  if(kind==='actor')j.actor(false);
+  if(kind==='verifier')j.input.verifyDeployment=undefined;
+  if(kind==='target')j.r.request.payload.issueKey='QA-999';
+  if(kind==='payloadActor')j.r.request.payload.command.actor=U;
+  if(kind==='production')j.r.context.environmentType='PRODUCTION';
+  await assert.rejects(j.run(),jiraHeld);assert.equal(j.calls.length,0);
+ }
+ assert.equal(f.reads(),n);assert.equal(f.tx(),tx);
+});
+test('D35 E4A: explicit false browse or edit denies without storage access',async()=>{
+ const f=fixture();await opened(f);const n=f.reads(),tx=f.tx();
+ for(const kind of ['browse','edit','project']){
+  const j=kind==='project'?jiraFixture(f,'listReviews',{projectKey:'QA'}):jiraFixture(f);
+  if(kind==='browse')j.browse(false);if(kind==='edit')j.edit(false);if(kind==='project')j.projectBrowse(false);
+  await assert.rejects(j.run(),jiraHeld);
+ }assert.equal(f.reads(),n);assert.equal(f.tx(),tx);
+});
+test('D35 E4A: wrong Jira issue identity or nonboolean permission response fails closed',async()=>{
+ const f=fixture();await opened(f);const n=f.reads();
+ for(const kind of ['id','project','key','permission']){
+  const j=jiraFixture(f);j.transform((path,body)=>{
+   if(path.includes('/issue/')){if(kind==='id')body.id='2';if(kind==='key')body.key='QA-2';if(kind==='project')body.fields.project.id='43';}
+   if(kind==='permission'&&path.includes('mypermissions'))body.permissions.EDIT_ISSUES.havePermission='true';
+   return {body};
+  });await assert.rejects(j.run(),jiraHeld);
+ }
+ assert.equal(f.reads(),n);
+});
+test('D35 E4A: explicit inaccessible issue hidden in list but service failures held',async()=>{
+ const f=fixture();await opened(f);await jiraFixture(f).run();
+ for(const status of [403,404,429,500]){
+  const j=jiraFixture(f,'listReviews',{projectKey:'QA'});j.transform((path,body)=>path.includes('/issue/')?{body,status}:null);
+  if(status===403||status===404)assert.deepEqual(await j.run(),[]);else await assert.rejects(j.run(),jiraHeld);
+ }
+ const malformed=jiraFixture(f,'listReviews',{projectKey:'QA'});malformed.transform((path,body)=>path.includes('issueId=')?{body:{}}:null);
+ await assert.rejects(malformed.run(),jiraHeld);
+});
+test('D35 E4A: fresh context and selector checked after async Jira response',async()=>{
+ const f=fixture();await opened(f);const n=f.reads(),tx=f.tx();
+ for(const kind of ['version','close','actor']){
+  const j=jiraFixture(f);j.afterResponse(()=>{if(kind==='version')j.r.context.appVersion='9.9.9';if(kind==='close')j.r.env[C]='invalid';if(kind==='actor')j.actor(false);});
+  await assert.rejects(j.run(),jiraHeld);
+ }
+ assert.equal(f.reads(),n);assert.equal(f.tx(),tx);
+});
+test('D35 E4A: post-commit edit revocation withholds result and demands reload',async()=>{
+ const f=fixture();await opened(f);const j=jiraFixture(f);
+ f.after(()=>j.edit(false));
+ await assert.rejects(j.run(),{message:'D35_REVIEW_OUTCOME_UNKNOWN_RELOAD'});
+ assert.equal(f.maps[V].get('review:1').revision,'1');
+ assert.equal((await jiraFixture(f,'getReview',{issueKey:'QA-1'}).run()).review.revision,1);
+});
+test('D35 E4A: payload detached and extension hints cannot choose authority or identity',async()=>{
+ const f=fixture();await opened(f);const j=jiraFixture(f);
+ j.r.request.context.extension={issue:{id:'999',key:'OTHER-1'},accountId:U};
+ j.afterResponse(()=>{j.r.request.payload.issueKey='OTHER-1';j.r.request.payload.command.title='private text';});
+ const out=await j.run();assert.equal(out.review.issueKey,'QA-1');assert.equal(out.review.requirements[0].title,add.title);
+ assert.ok(j.calls.every(c=>!c.path.includes('OTHER')));
+});
+test('D35 E4A: errors sanitized and adapter not imported by live entrypoints',async()=>{
+ const f=fixture();await opened(f);const j=jiraFixture(f);j.afterResponse(()=>{throw Error('PRIVATE-SENTINEL');});
+ await assert.rejects(j.run(),{message:'D35_JIRA_AUTHORITY_HELD'});
+ for(const p of ['src/index.js','src/privacy/forge-installation.js','src/privacy/forge-audit.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-jira-review|runD35JiraReview/);
 });
