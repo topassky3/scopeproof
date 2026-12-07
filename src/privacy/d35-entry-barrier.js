@@ -2,6 +2,7 @@
 // Once selected in a warm module, even removal of config cannot reopen the
 // legacy path. A cold start is NOT fenced by this process-local latch.
 import {d35StagingSelected} from './d35-staging-authority.js';
+export {runD35Hosted} from './d35-hosted-dispatch.js';
 export function createD35EntryBarrier(getEnv){
  let held=false;
  return ()=>{
@@ -14,9 +15,12 @@ export function createD35EntryBarrier(getEnv){
   return held;
  };
 }
-export function guardD35Resolver(held,handler){
+export function guardD35Resolver(held,handler,onHeld){
  return async (...args)=>{
-  if(held())throw Error('D35_STAGING_ACTIVATION_HELD');
+  if(held()){
+   if(typeof onHeld==='function')return onHeld(...args);
+   throw Error('D35_STAGING_ACTIVATION_HELD');
+  }
   return handler(...args);
  };
 }

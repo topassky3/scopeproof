@@ -43,6 +43,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
 } = {}){
   // Explicit development-only harness opt-in; no production activation.
   const [hostedCatalog,setHostedCatalog]=useState(false);
+  const [d35Mode,setD35Mode]=useState(false);
   const [catalogWritesEnabled,setCatalogWritesEnabled]=useState(false);
   const catalog = preview ? catalogPreview === true : hostedCatalog;
   const [active,setActive]=useState<PageId>('Overview');
@@ -129,6 +130,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         if(!loaded || typeof loaded.issueKey !== 'string') throw new Error('Invalid review response');
         const catalogResponse=data?.catalogMode==='staging-qa';
         if(!readReviewForUse(loaded).ok || (catalogResponse&&!catalogValid(loaded,false))) throw new Error('REVIEW_INSPECTION_REQUIRED');
+        setD35Mode(data?.d35Mode==='staging-minimized');
         setHostedCatalog(catalogResponse);setCatalogWritesEnabled(catalogResponse&&data.catalogWritesEnabled===true);
         setIssueKey(loaded.issueKey);setInputKey(loaded.issueKey);setReview(loaded);
       }
@@ -159,11 +161,11 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         if(catalog) updated=applyCatalogCommand(review,command);
         else updated=applyCommand(review,command,'local-preview');
       }
-      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;if(hostedCatalog&&(response.catalogMode!=='staging-qa'||!catalogValid(updated,false)))throw new Error('REVIEW_INSPECTION_REQUIRED');}
+      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;if(d35Mode!==(response?.d35Mode==='staging-minimized')){setReview(null);throw new Error('REVIEW_INSPECTION_REQUIRED');}if(hostedCatalog&&(response.catalogMode!=='staging-qa'||!catalogValid(updated,false)))throw new Error('REVIEW_INSPECTION_REQUIRED');}
       setReview(updated);
       if (!readReviewForUse(updated).ok) throw new Error('REVIEW_INSPECTION_REQUIRED');
       setNotice('Saved successfully.');return true;
-    }catch(e:any){setError(e?.message??'Unable to save. Please reload.');return false;}
+    }catch(e:any){if(d35Mode){setReview(null);setList([]);}setError(e?.message??'Unable to save. Please reload.');return false;}
     finally{setBusy(false);}
   }
   function open(mode:'requirement'|'version'|'evidence'|'reject',id=''){
@@ -201,6 +203,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       sessionUser={localUsername} onLogout={onLogout} loggingOut={loggingOut} sessionError={sessionError}>
       <PageHeader active={active} projectKey={projectKey} actions={<>{review && active==='Requirements'&&<button className="primary" disabled={busy || decisionInspectionRequired} onClick={()=>open('requirement')}><Plus size={17}/> New requirement</button>}{review && active==='Reports'&&<button className="primary" disabled={busy || !reportPublishable} onClick={exportReport}><Download size={17}/> Export JSON (minimized)</button>}</>} />
       {!sessionReviews && preview && <div className="preview-banner">{catalog?'Catalog preview · synthetic data only. Jira authorization and Forge persistence are not active.':'Local preview · sample data only. Jira access and Forge persistence become active after deployment.'}</div>}
+      {!preview&&d35Mode&&<div className="preview-banner">Staging evaluation · synthetic content only. Not a public release. Exports are minimized snapshots.</div>}
       {!preview&&hostedCatalog&&<div className="preview-banner">Catalog staging QA · one synthetic Jira issue only. {catalogWritesEnabled?'Server-gated writes; not a public release.':'Writes closed; read-only.'}</div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
@@ -214,7 +217,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         {active === 'Requirements' && <RequirementsPage summary={summary} review={review} openEditor={open} intelligence={intelligence!}/>}
         {active === 'Evidence' && <EvidencePage review={review} summary={summary} openEditor={open} actorNames={actorNames} intelligence={intelligence!}/>}
         {active === 'History' && <HistoryPage review={review} actorNames={actorNames}/>}
-        {active === 'Reports' && <ReportsPage review={review} summary={summary} reportDiagnostic={reportDiagnostic!}/>}
+        {active === 'Reports' && <ReportsPage review={review} summary={summary} reportDiagnostic={reportDiagnostic!} minimized={d35Mode}/>}
         {active === 'Settings' && <SettingsPage preview={preview} catalog={catalog}/>}
         {['Overview','Reviews','Requirements'].includes(active) && <div className="panel approval">
           <div><h2>Review decision</h2><p>{decisionPresentation ? decisionPresentation.message : summary.mandatory === 0 ? 'Add at least one mandatory requirement before approval.' : summary.status === 'revalidation' ? 'A previous approval requires revalidation.' : summary.blockers.length ? `${summary.blockers.length} mandatory requirements still need valid evidence.` : summary.status === 'approved' ? 'This review is approved for the current evidence snapshot.' : 'All mandatory requirements have current passing evidence. An explicit approval is still required.'}</p></div>

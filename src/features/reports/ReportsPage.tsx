@@ -17,7 +17,7 @@ const recordedDate = (value: string) => {
   }) : 'Date unavailable';
 };
 
-type ReportsProps = { review: ReviewData; summary: ReviewSummary; reportDiagnostic: ReturnType<typeof buildReportDiagnostic> };
+type ReportsProps = { minimized?: boolean; review: ReviewData; summary: ReviewSummary; reportDiagnostic: ReturnType<typeof buildReportDiagnostic> };
 
 export function ReportsPage(props: ReportsProps) {
   const diagnostic = props.reportDiagnostic.diagnostic;
@@ -30,7 +30,7 @@ export function ReportsPage(props: ReportsProps) {
   return <AvailableReports {...props} diagnostic={diagnostic}/>;
 }
 
-function AvailableReports({ review, summary, reportDiagnostic, diagnostic }: ReportsProps & { diagnostic: Extract<ReviewIntelligence, {kind: 'available'}> }) {
+function AvailableReports({ review, summary, reportDiagnostic, diagnostic, minimized = false }: ReportsProps & { diagnostic: Extract<ReviewIntelligence, {kind: 'available'}> }) {
   const report = buildReport(review, summary);
   const { impact, plan } = diagnostic;
   const presentation = reviewDecisionPresentation(diagnostic);
@@ -40,14 +40,14 @@ function AvailableReports({ review, summary, reportDiagnostic, diagnostic }: Rep
   async function exportPdf() {
     if (exporting) return;
     setExporting(true); setPdfError('');
-    try { await downloadReportPdf(review, summary, reportDiagnostic); }
+    try { if(minimized) await downloadReportPdf(review, summary, reportDiagnostic, 'minimized'); else await downloadReportPdf(review, summary, reportDiagnostic); }
     catch { setPdfError('PDF generation or download failed. Please try again.'); }
     finally { setExporting(false); }
   }
   return <div className="report-page">
     <Panel title={`Verification report - ${review.issueKey}`} aside={<StatusBadge state={summary.status}/> }>
       <p className="muted">{review.summary} | Revision {review.revision}</p>
-      <button type="button" className="primary" disabled={exporting} onClick={exportPdf}>{exporting ? 'Preparing PDF...' : 'Export PDF'}</button>
+      <button type="button" className="primary" disabled={exporting} onClick={exportPdf}>{exporting ? 'Preparing PDF...' : minimized ? 'Export PDF (minimized)' : 'Export PDF'}</button>
       {pdfError && <p role="alert">{pdfError}</p>}
       <p className="muted">PDF includes the verification summary, history and shared diagnostic for the loaded revision. The recovery comparison is included when applicable.</p>
       <div className="metrics">
@@ -117,7 +117,7 @@ function AvailableReports({ review, summary, reportDiagnostic, diagnostic }: Rep
           {detail.snapshot.length ? <ul>{detail.snapshot.map((entry, i) => <li key={i}>{entry.requirementId || 'Unknown requirement'} v{entry.version ?? '?'} | {entry.evidenceId || 'Unknown evidence'}</li>)}</ul> : <p className="muted">No evidence snapshot recorded.</p>}
         </> : <p className="muted">Historical detail could not be uniquely matched to a stored record.</p>}
       </div>)}
-      <p className="muted">The minimized JSON export includes coverage, history and diagnostic with report-local references, without raw records, recorded actor identifiers, notes or evidence URLs. It is not anonymous. PDF includes the issue key, dates, descriptions and notes; it omits structured actor identifiers and evidence URLs. Share both only with authorized recipients.</p>
+      <p className="muted">The minimized JSON export includes coverage, history and diagnostic with report-local references, without raw records, recorded actor identifiers, notes or evidence URLs. It is not anonymous. {minimized ? 'PDF also uses report-local references without original text or identity. Evaluation snapshot only.' : 'PDF includes the issue key, dates, descriptions and notes; it omits structured actor identifiers and evidence URLs.'} Share both only with authorized recipients.</p>
     </Panel>
   </div>;
 }

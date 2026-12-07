@@ -80,7 +80,7 @@ test('Boundary wiring: resolver authorizes before storage and validates before c
   assert.doesNotMatch(source,/\bsummarize\(/);
   assert.match(source,/const issue = await jiraIssue\(payload.issueKey\);\s*return store.getReview\(issue\)/);
   const command=source.slice(source.indexOf("register('command'"),source.indexOf("register('listReviews'"));
-  assert.match(source,/const register=\(name,fn\)=>resolver\.define\(name,guardD35Resolver\(d35Held,fn\)\)/);
+  assert.match(source,/const register=\(name,fn\)=>resolver\.define\(name,guardD35Resolver\(d35Held,fn,request=>d35Resolve\(name,request\)\)\)/);
   // The resolver delegates to the real, separately tested authorization handler.
   assert.match(source,/import \{ createAuthorizedCommand \} from '\.\/privacy\/authorized-command\.js'/);
   assert.match(command,/register\('command', createAuthorizedCommand\(\{jiraIssue, store,/);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
+import {createD35HostedDispatch,runD35Hosted,hostedD35Authority} from '../src/privacy/d35-hosted-dispatch.js';
 import {readFileSync} from 'node:fs';
 import {runD35JiraReview} from '../src/privacy/d35-jira-review.js';
 import {runD35Review} from '../src/privacy/d35-review-runtime.js';
@@ -302,4 +303,66 @@ test('D35 E4A: errors sanitized and adapter not imported by live entrypoints',as
  const f=fixture();await opened(f);const j=jiraFixture(f);j.afterResponse(()=>{throw Error('PRIVATE-SENTINEL');});
  await assert.rejects(j.run(),{message:'D35_JIRA_AUTHORITY_HELD'});
  for(const p of ['src/index.js','src/privacy/forge-installation.js','src/privacy/forge-audit.js'])assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-jira-review|runD35JiraReview/);
+});
+
+const normalKeys=generateKeyPairSync('ed25519'),terminalKeys=generateKeyPairSync('ed25519');
+function hostedFixture(f,phase,op='command',payload={issueKey:'QA-1',command:{...add,expectedRevision:0}}){
+ const user=phase==='evaluate',j=user?jiraFixture(f,op,payload):null,r=user?j.r:f.request(phase);
+ r.context.invocationId=randomUUID();
+ const selector=phase==='close'?C:K,entry=JSON.parse(r.env[selector]).entries[0];
+ const statement=JSON.stringify({schema:1,binding:{appId:APP_ID,...entry},buildTag:'scopeproof-synthetic',evidenceDigest:'c'.repeat(64),issuedAt:new Date(Date.now()-10000).toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()});
+ const signing=phase==='close'?terminalKeys:normalKeys;
+ const envelope={statement,signature:sign(null,Buffer.from(statement),signing.privateKey).toString('base64url')};
+ let evidence=envelope,apiCalls=0;
+ const authority={normalPublicKey:normalKeys.publicKey.export({type:'spki',format:'pem'}),closePublicKey:terminalKeys.publicKey.export({type:'spki',format:'pem'}),
+  readEvidence:async()=>evidence,verifyFresh:async()=>true,verifyEvaluation:async()=>true,authorizeActor:async id=>id===A||id===U,
+  approvedText:approved,knownIdentifiers:[A,U,DENIED]};
+ const deps={...(j?j.deps:f.deps),asApp:()=>({async requestAtlassian(){apiCalls++;return {ok:true,status:200,json:async()=>({version:r.context.appVersion,installationContext:{resourceOwner:'jira'}})};}})};
+ const input={entry:user?'resolver':phase==='capture'?'installation':'scheduled',operation:op,request:r.request,event:r.event,getContext:()=>r.context,getEnv:()=>r.env};
+ const run=createD35HostedDispatch(()=>authority);
+ return {run:()=>run(deps,input),deps,input,r,authority,apiCalls:()=>apiCalls,withdraw:()=>{evidence=null;}};
+}
+const hostedHeld=/D35_STAGING_ACTIVATION_HELD/;
+test('D35 E4C: default hosted provider held before context, Jira or storage',async()=>{
+ assert.equal(hostedD35Authority(),null);
+ const f=fixture();for(const phase of ['capture','prepare','evaluate','close']){
+  const h=hostedFixture(f,phase);h.input.getContext=()=>assert.fail('context');
+  await assert.rejects(runD35Hosted(h.deps,h.input),hostedHeld);assert.equal(h.apiCalls(),0);
+ }assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 E4C: composed signed lifecycle and Jira review workflow through all entry types',async()=>{
+ const f=fixture();
+ for(const [phase,status] of [['capture','captured'],['prepare','prepared'],['open','opened']])assert.equal((await hostedFixture(f,phase).run()).status,status);
+ const write=hostedFixture(f,'evaluate');const result=await write.run();
+ assert.equal(result.d35Mode,'staging-minimized');assert.equal(result.review.revision,1);assert.equal(write.apiCalls(),1);
+ const read=await hostedFixture(f,'evaluate','getReview',{issueKey:'QA-1'}).run();assert.deepEqual(read.review,result.review);assert.equal(read.d35Mode,'staging-minimized');
+ assert.equal((await hostedFixture(f,'evaluate','listReviews',{projectKey:'QA'}).run()).length,1);
+ assert.equal((await hostedFixture(f,'observe').run()).registered,1);
+ assert.equal((await hostedFixture(f,'close').run()).phase,'closed');
+ await assert.rejects(hostedFixture(f,'evaluate','getReview',{issueKey:'QA-1'}).run(),hostedHeld);
+ assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 E4C: malformed selection and wrong entry cannot fall through',async()=>{
+ const f=fixture();for(const kind of ['malformed','foreign','entry','evaluationAdmission','close']){
+  const h=hostedFixture(f,'evaluate');
+  if(kind==='malformed')h.r.env[K]='invalid';
+  if(kind==='foreign')h.r.context.environmentType='PRODUCTION';
+  if(kind==='entry')h.input.entry='scheduled';
+  if(kind==='evaluationAdmission')h.input.operation='evaluationAdmission';
+  if(kind==='close')h.r.env[C]='invalid';
+  await assert.rejects(h.run(),hostedHeld);assert.equal(h.apiCalls(),0);
+ }assert.equal(f.tx(),0);assert.equal(f.reads(),0);
+});
+test('D35 E4C: independent fresh and actor authorities remain mandatory',async()=>{
+ const f=fixture(),capture=hostedFixture(f,'capture');capture.authority.verifyFresh=async()=>false;await assert.rejects(capture.run(),hostedHeld);assert.equal(f.tx(),0);
+ await opened(f);const h=hostedFixture(f,'evaluate');h.authority.authorizeActor=async()=>false;const n=f.reads();await assert.rejects(h.run(),hostedHeld);assert.equal(f.reads(),n);
+});
+test('D35 E4C: independent close after ordinary authority withdrawal preserves data',async()=>{
+ const f=fixture();await opened(f);await hostedFixture(f,'evaluate').run();
+ const h=hostedFixture(f,'close');h.r.env[K]='malformed';h.authority.normalPublicKey=undefined;delete h.authority.verifyFresh;
+ assert.equal((await h.run()).phase,'closed');assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 E4C: signed evidence withdrawal denies subsequent invocation before storage',async()=>{
+ const f=fixture();await opened(f);const h=hostedFixture(f,'evaluate');h.withdraw();
+ const n=f.reads(),t=f.tx();await assert.rejects(h.run(),hostedHeld);assert.equal(f.reads(),n);assert.equal(f.tx(),t);assert.equal(h.apiCalls(),0);
 });

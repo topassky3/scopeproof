@@ -86,11 +86,12 @@ export function buildPdfDefinition(review, summary, generatedAt, reportDiagnosti
   };
 }
 
-export async function downloadReportPdf(review, summary, reportDiagnostic) {
-  const definition = buildPdfDefinition(review, summary, new Date().toISOString(), reportDiagnostic);
+export async function downloadReportPdf(review, summary, reportDiagnostic, mode='original') {
+  if(mode!=='original'&&mode!=='minimized')throw Error('REPORT_INSPECTION_REQUIRED');
+  const definition = mode==='minimized' ? (await import('./minimized-pdf-candidate.mjs')).buildMinimizedPdfDefinition(review, summary, new Date().toISOString(), reportDiagnostic) : buildPdfDefinition(review, summary, new Date().toISOString(), reportDiagnostic);
   const [engine, fonts] = await Promise.all([import('pdfmake/build/pdfmake.js'), import('pdfmake/build/vfs_fonts.js')]);
   const pdfMake = engine.default;
   pdfMake.addVirtualFileSystem(fonts.default);
   const key = String(review.issueKey).replace(/[^A-Za-z0-9_-]/g, '_');
-  await pdfMake.createPdf(definition).download(`scopeproof-${key}-r${review.revision}.pdf`);
+  await pdfMake.createPdf(definition).download(mode==='minimized'?`scopeproof-minimized-r${review.revision}.pdf`:`scopeproof-${key}-r${review.revision}.pdf`);
 }

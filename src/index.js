@@ -1,4 +1,4 @@
-import {createD35EntryBarrier,guardD35Resolver} from './privacy/d35-entry-barrier.js';
+import {createD35EntryBarrier,guardD35Resolver,runD35Hosted} from './privacy/d35-entry-barrier.js';
 import ResolverModule from '@forge/resolver';
 import api, { route, getAppContext } from '@forge/api';
 import { kvs, Filter, FilterConditions } from '@forge/kvs';
@@ -18,7 +18,8 @@ const Resolver = ResolverModule.default ?? ResolverModule;
 const resolver = new Resolver();
 const d35Held=createD35EntryBarrier(()=>process.env);
 const d35AtRegistration=d35Held();
-const register=(name,fn)=>resolver.define(name,guardD35Resolver(d35Held,fn));
+const d35Resolve=(name,request)=>runD35Hosted({api,route,kvs,Filter,FilterConditions,asApp:()=>api.asApp()},{entry:'resolver',operation:name,request,getContext:getAppContext,getEnv:()=>process.env});
+const register=(name,fn)=>resolver.define(name,guardD35Resolver(d35Held,fn,request=>d35Resolve(name,request)));
 const validKey = (key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(key);
 const actorMode = d35AtRegistration ? 'named' : resolveActorMode(process.env); // live minimal activation explicitly blocked
 const writeMode = d35AtRegistration ? 'frozen' : resolvePrivacyWriteMode(process.env);

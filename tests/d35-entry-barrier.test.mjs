@@ -33,7 +33,7 @@ async function load(path,env){
  let s=readFileSync(new URL('../'+path,import.meta.url),'utf8');
  s=s.replace(/import ResolverModule from '@forge\/resolver';/,"const {ResolverModule}=globalThis."+name+";");
  s=s.replace(/import api, \{ route, getAppContext \} from '@forge\/api';/,"const {api,route,getAppContext}=globalThis."+name+";");
- s=s.replace(/import \{ getAppContext \} from '@forge\/api';/,"const {getAppContext}=globalThis."+name+";");
+ s=s.replace(/import \{ getAppContext, asApp \} from '@forge\/api';/,"const {getAppContext,asApp}=globalThis."+name+";");
  s=s.replace(/import \{ privacy,getAppContext,asApp,route \} from '@forge\/api';/,"const {privacy,getAppContext,asApp,route}=globalThis."+name+";");
  s=s.replace(/import \{[^}]+\} from '@forge\/kvs';/,"const {kvs,Filter,FilterConditions,WhereConditions}=globalThis."+name+";");
  s=s.replace(/from '(\.[^']+)'/g,(_,rel)=>'from '+JSON.stringify(new URL(rel,new URL('../'+path,import.meta.url)).href));

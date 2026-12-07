@@ -56,10 +56,12 @@ test('D35 D3B: installed browser path keeps preview storage and standalone sessi
  assert.doesNotMatch(names,/localStorage|sessionStorage|indexedDB/);
  assert.match(names,/resolved\.review === review/);
 });
-test('D35 D3B: current export remains unchanged and candidate is not wired live',()=>{
+test('D35 D3B: original export remains available and D35 mode selects minimized PDF',()=>{
  const app=src('src/app/App.tsx'),pdf=src('src/features/reports/pdf-report.mjs'),index=src('src/index.js');
  assert.match(app,/buildJsonReport\(review, summary, reportDiagnostic, new Date\(\)\.toISOString\(\), 'minimized'\)/);
- assert.doesNotMatch(app,/minimized-pdf-candidate/);assert.doesNotMatch(pdf,/minimized-pdf-candidate/);assert.doesNotMatch(index,/minimized-pdf-candidate/);
+ assert.match(app,/minimized=\{d35Mode\}/);assert.match(app,/setD35Mode\(data\?\.d35Mode==='staging-minimized'\)/);
+ assert.match(pdf,/mode==='minimized' \? \(await import\('\.\/minimized-pdf-candidate\.mjs'\)\)/);assert.match(pdf,/scopeproof-minimized-r\$\{review\.revision\}\.pdf/);assert.doesNotMatch(index,/minimized-pdf-candidate/);
+ const reports=src('src/features/reports/ReportsPage.tsx');assert.match(reports,/if\(minimized\) await downloadReportPdf\(review, summary, reportDiagnostic, 'minimized'\)/);
 });
 test('D35 D3B: runtime exclusions and manifest boundary remain explicit, not proof of deployed isolation',()=>{
  const index=src('src/index.js'),audit=src('src/privacy/forge-audit.js'),install=src('src/privacy/forge-installation.js'),manifest=src('manifest.yml');

@@ -1,4 +1,4 @@
-import {createD35EntryBarrier} from './d35-entry-barrier.js';
+import {createD35EntryBarrier,runD35Hosted} from './d35-entry-barrier.js';
 import { privacy,getAppContext,asApp,route } from '@forge/api';
 import { kvs,WhereConditions,Filter,FilterConditions } from '@forge/kvs';
 import { createPrivacyInventoryAdapter } from './forge-storage.js';
@@ -27,7 +27,10 @@ import { judgeModeSelected, runJudgeControl } from './judge-runtime.js';
 // exact installation opt-in for both modes, not merely an environment flag.
 const d35Held=createD35EntryBarrier(()=>process.env);
 export async function handler() {
-  if(d35Held())return {statusCode:500};
+  if(d35Held()){
+    try{await runD35Hosted({kvs,Filter,FilterConditions,asApp},{entry:'scheduled',getContext:getAppContext,getEnv:()=>process.env});return {statusCode:204};}
+    catch{return {statusCode:500};}
+  }
   if(judgeModeSelected(process.env)){
     try{
       const result=await runJudgeControl({kvs,Filter,FilterConditions},getAppContext(),process.env);
