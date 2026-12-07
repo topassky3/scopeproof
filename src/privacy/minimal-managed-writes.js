@@ -35,11 +35,12 @@ function assertAppendOnly(old,next){
    fail('MINIMAL_TX_HISTORY_CONFLICT');
 }
 
-export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,authorize,offline}={}){
+export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,authorize,offline,validateCandidate}={}){
  if(offline!==true||typeof authorize!=='function'||typeof scope?.installation!=='string'||
     !/^synthetic:[A-Za-z0-9-]{1,64}$/.test(scope.installation)||!id(scope.projectId)||
     typeof scope.projectKey!=='string'||!/^[A-Z][A-Z0-9_]*$/.test(scope.projectKey))
    fail('MINIMAL_TX_OFFLINE_REQUIRED');
+ if(validateCandidate!==undefined&&typeof validateCandidate!=='function')fail('MINIMAL_TX_POLICY');
  const binding=Object.freeze({installation:scope.installation,projectId:scope.projectId,projectKey:scope.projectKey});
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo, missing=FilterConditions?.notExists;
  if(typeof eq!=='function'||typeof missing!=='function'||typeof Filter!=='function'||
@@ -77,6 +78,7 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    inspectMinimalAdmission({key,value,reviewCount:count});
    if(value.review.projectId!==binding.projectId||value.review.projectKey!==binding.projectKey)
      fail('MINIMAL_TX_SCOPE');
+   if(validateCandidate!==undefined&&validateCandidate({key,value:structuredClone(value),reviewCount:count})!==true)fail('MINIMAL_TX_POLICY');
  }
  async function readMember(key,registry){
    await noLegacy(key);
