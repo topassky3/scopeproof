@@ -79,10 +79,11 @@ test('Boundary wiring: resolver authorizes before storage and validates before c
   const store=readFileSync(new URL('../src/review-store.js',import.meta.url),'utf8');
   assert.doesNotMatch(source,/\bsummarize\(/);
   assert.match(source,/const issue = await jiraIssue\(payload.issueKey\);\s*return store.getReview\(issue\)/);
-  const command=source.slice(source.indexOf("resolver.define('command'"),source.indexOf("resolver.define('listReviews'"));
+  const command=source.slice(source.indexOf("register('command'"),source.indexOf("register('listReviews'"));
+  assert.match(source,/const register=\(name,fn\)=>resolver\.define\(name,guardD35Resolver\(d35Held,fn\)\)/);
   // The resolver delegates to the real, separately tested authorization handler.
   assert.match(source,/import \{ createAuthorizedCommand \} from '\.\/privacy\/authorized-command\.js'/);
-  assert.match(command,/resolver\.define\('command', createAuthorizedCommand\(\{jiraIssue, store,/);
+  assert.match(command,/register\('command', createAuthorizedCommand\(\{jiraIssue, store,/);
   assert.match(command,/api\.asUser\(\)\.requestJira\(route`[^`]*mypermissions[^`]*permissions=EDIT_ISSUES`\)/);
   assert.match(command,/return perms\.ok && Boolean\(\(await perms\.json\(\)\)\.permissions\?\.EDIT_ISSUES\?\.havePermission\)/);
   const auth=readFileSync(new URL('../src/privacy/authorized-command.js',import.meta.url),'utf8');
