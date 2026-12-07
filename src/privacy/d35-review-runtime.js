@@ -13,7 +13,7 @@ const textOK=s=>typeof s==='string'&&s.length<=180&&/^[A-Za-z0-9][A-Za-z0-9 ._-]
 const actorOK=s=>typeof s==='string'&&s.length>=8&&s.length<=128&&s===s.trim();
 const fields={addRequirement:['title','mandatory'],publishVersion:['requirementId','title'],addEvidence:['requirementId','title','result','url'],approve:['note'],reject:['note']};
 const baseline=['OTHER_PERSONAL_DATA_NOT_EXCLUDED','EXTERNAL_COPIES_NOT_VERIFIED','OPERATION_PROVENANCE_NOT_ESTABLISHED'];
-export async function runD35Review(deps,{context,env,operation,verifyDeployment,verifyEvaluation,request}={}){
+export async function runD35Review(deps,{context,env,operation,verifyDeployment,verifyEvaluation,request,nativeQa}={}){
  let committed=false;
  try{
   if(!['getReview','command','listReviews'].includes(operation)||typeof verifyEvaluation!=='function')fail();
@@ -30,7 +30,7 @@ export async function runD35Review(deps,{context,env,operation,verifyDeployment,
   const containsIdentity=s=>typeof s==='string'&&normalizedTerms.some(t=>normalize(s).includes(t));
   assertPlainMinimalJson(request.payload,32);const p=structuredClone(request.payload);
   const admission=async()=>{
-   const a=await admitD35Staging({context,env,operation,verifyDeployment});
+   const a=await admitD35Staging({context,env,operation,verifyDeployment,nativeQa});
    if(context.appVersion!==a.version||context.environmentAri.toString()!=='ari:cloud:ecosystem::environment/'+APP_ID+'/'+a.environmentId)fail();
    return a;
   };

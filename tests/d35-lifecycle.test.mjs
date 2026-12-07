@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
 import {NATIVE_POLICY_KEY} from '../src/privacy/d35-native-dispatch.js';
-import {NATIVE_SELECTOR} from '../src/privacy/d35-staging-authority.js';
+import {NATIVE_SELECTOR,admitD35Staging,createNativeQaCapability} from '../src/privacy/d35-staging-authority.js';
 import {createHash} from 'node:crypto';
 import {runD35NativeExperiment} from '../src/privacy/d35-native-experiment.js';
 import {createD35VersionBroker} from '../src/privacy/d35-version-broker.js';
@@ -629,31 +629,31 @@ test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
   assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/NATIVE_R5B|d35-native-experiment/);
 });
 
-function r6(f,observedVersion='1.2.3'){
- const keys=['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
- const config={sites:[SITE],actors:[A,U],knownIdentifiers:[A,U,DENIED],approvedText:approved};
+function r6(f,observedVersion='1.2.3',qa){
+ const keys=qa?.keys??['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
+ const environmentId=qa?.environmentId??E,cloudId=qa?.cloudId??SITE;
+ const config={sites:qa?.sites??[cloudId],actors:[A,U],knownIdentifiers:[A,U,DENIED],approvedText:approved,...(qa?{environmentType:'DEVELOPMENT',environmentId,excludedEnvironmentIds:qa.excluded}: {})};
  const seal=(v,i,d)=>{const statement=JSON.stringify(v);return {statement,signature:sign(null,Buffer.from(d+'\n'+statement),keys[i].privateKey).toString('base64url')};};
- const permit={schema:2,appId:APP_ID,environmentId:E,cloudId:SITE,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),approvalRef:'D35-SYNTHETIC-001',nonce:randomUUID(),issuedAt:now-1,expiresAt:now+600000};
+ const permit={schema:2,appId:APP_ID,environmentId,cloudId,commit:'a'.repeat(40),buildDigest:'b'.repeat(64),configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),approvalRef:'D35-SYNTHETIC-001',nonce:randomUUID(),issuedAt:now-1,expiresAt:now+600000};
  const provider={isolated:true,clock:()=>now,readConfig:()=>structuredClone(config),readPermit:()=>seal(permit,0,'scopeproof-native-capture-v2')};
  for(const [i,n] of ['release','ordinary','close'].entries())provider[n+'PublicKey']=keys[i].publicKey.export({type:'spki',format:'pem'});
- const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[NATIVE_SELECTOR]:'isolated-v1'};
- const site=c=>{c.invocationId=randomUUID();c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId:SITE,toString:()=> 'ari:cloud:jira::site/'+SITE}]};return c;};
+ const env={SCOPEPROOF_ACTOR_MODE:'named',SCOPEPROOF_BOOTSTRAP_MODE:'disabled',SCOPEPROOF_PRIVACY_MODE:'disabled',SCOPEPROOF_PRIVACY_WRITE_MODE:'frozen',[NATIVE_SELECTOR]:qa?'isolated-qa-v1':'isolated-v1'};
+ const site=c=>{c.invocationId=randomUUID();if(qa){c.environmentType='DEVELOPMENT';c.environmentAri={environmentId,toString:()=> 'ari:cloud:ecosystem::environment/'+APP_ID+'/'+environmentId};}c.installation={ari:c.installationAri,contexts:[{resourceOwner:'jira',cloudId,toString:()=> 'ari:cloud:jira::site/'+cloudId}]};return c;};
  const dispatch=createD35HostedDispatch(async()=>({native:provider}));
- const capture=(mutate=()=>{})=>{const r=f.request('capture',{version:observedVersion});r.event.app.version=r.context.appVersion;mutate(r);return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>siteOnce(r.context),getEnv:()=>env});};
- function siteOnce(c){return c.invocationId?c:site(c);}
+ const capture=(mutate=()=>{})=>{const r=f.request('capture',{version:observedVersion});site(r.context);r.event.app.version=r.context.appVersion;r.event.environment.id=environmentId;mutate(r);return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>r.context,getEnv:()=>env});};
  const call=(operation,payload,admin=true,actor=A)=>{
   const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;j.r.context.appVersion=observedVersion;site(j.r.context);
   j.transform((path,body)=>path.includes('permissions=ADMINISTER')?{body:{permissions:{ADMINISTER:{havePermission:admin}}}}:null);
   return {j,run:()=>dispatch(j.deps,{entry:'resolver',operation,request:j.r.request,getContext:()=>j.r.context,getEnv:()=>env})};
  };
  const envelope=(kind,changes={})=>{
-  const r=f.request('evaluate',{version:observedVersion}),scope=JSON.parse(r.env[K]).entries[0];
-  const s={schema:1,kind,scope,cloudId:SITE,configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),evidenceDigest:'c'.repeat(64),
+  const r=f.request('evaluate',{version:observedVersion,environmentId}),scope=JSON.parse(r.env[K]).entries[0];
+  const s={schema:1,kind,scope,cloudId,configDigest:createHash('sha256').update(JSON.stringify(config)).digest('hex'),evidenceDigest:'c'.repeat(64),
    receiptToken:kind==='close'?null:f.maps[J].get(B)?.token??null,policyToken:kind==='close'?null:f.maps[J].get(NATIVE_POLICY_KEY)?.token??null,controlToken:f.maps[J].get(R)?.token??null,issuedAt:now-1,expiresAt:now+600000,...changes};
   return kind==='close'?{close:seal(s,2,'scopeproof-native-close-v1')}:{release:seal(s,0,'scopeproof-native-release-v1'),ordinary:seal(s,1,'scopeproof-native-policy-v1')};
  };
  const admin=(kind,changes,allowed=true)=>call('nativeAdmin',{action:kind,envelopes:envelope(kind,changes)},allowed).run();
- return {capture,admin,call,envelope,provider,env,permit:structuredClone(permit),sealPermit:(s,domain='scopeproof-native-capture-v2',i=0)=>seal(s,i,domain)};
+ return {capture,admin,call,envelope,provider,env,config:structuredClone(config),keys,permit:structuredClone(permit),sealPermit:(s,domain='scopeproof-native-capture-v2',i=0)=>seal(s,i,domain)};
 }
 const r6Held=/D35_STAGING_ACTIVATION_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/;
 test('D35 R6: full native lifecycle with independent signatures and preserved review',async()=>{
@@ -799,4 +799,83 @@ test('D35 R65B1: withdrawn capture signature after commit cannot report success 
  await assert.rejects(h.capture(),r6Held);assert.equal(f.tx(),1);assert.equal(f.maps[J].size,1);
  assert.equal(f.maps[J].get(B).payload.kind,'native-install-event-v2');
  await assert.rejects(h.call('getReview',{issueKey:'QA-1'}).run(),r6Held);assert.equal(f.maps[V].size,0);
+});
+
+const QA_ENV='44444444-4444-4444-8444-444444444444';
+const QA_OLD=['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666','77777777-7777-4777-8777-777777777777'];
+const QA_SITE_B='88888888-8888-4888-8888-888888888888';
+const qaOpts={environmentId:QA_ENV,excluded:QA_OLD};
+const moveEnv=(c,id,type='DEVELOPMENT')=>{c.environmentType=type;c.environmentAri={environmentId:id,toString:()=> 'ari:cloud:ecosystem::environment/'+APP_ID+'/'+id};};
+test('D35 R65D1: native QA full capture, signed phases, persistent selective recovery and terminal close',async()=>{
+ const f=fixture(),h=r6(f,'7.8.9',qaOpts);
+ assert.equal((await h.capture()).phase,'captured');assert.equal(f.maps[J].get(B).payload.environmentId,QA_ENV);
+ assert.equal(f.maps[J].size,1);assert.equal(f.maps[V].size,0);
+ assert.equal((await h.admin('prepare')).phase,'frozen');assert.equal((await h.admin('open')).phase,'open');
+ const steps=[...Array.from({length:3},(_,i)=>({...add,title:'Requirement '+(i+1)})),
+ ...Array.from({length:3},(_,i)=>({type:'addEvidence',requirementId:'RQ-0'+(i+1),title:'Passing evidence',result:'passed',url:''})),
+ {type:'approve',note:'Explicit approval'},{type:'publishVersion',requirementId:'RQ-01',title:'Updated requirement'},
+ {type:'addEvidence',requirementId:'RQ-01',title:'Replacement evidence',result:'passed',url:''},{type:'approve',note:'Explicit reapproval'}];
+ let last;
+ for(let i=0;i<steps.length;i++){const q=h.call('command',{issueKey:'QA-1',command:{...steps[i],expectedRevision:i}},true,i%2?U:A);last=await q.run();
+  assert.equal(last.review.revision,i+1);assert.equal(q.j.calls.length,9);
+  if(i===6){assert.equal(last.derived.covered,3);assert.equal(last.derived.status,'approved');}
+  if(i===7){assert.equal(last.derived.covered,2);assert.equal(planRevalidation(last.review).minimumActions,2);}
+  if(i===8)assert.equal(last.derived.status,'revalidation');if(i===9)assert.equal(last.derived.status,'approved');
+ }
+ assert.deepEqual((await h.call('getReview',{issueKey:'QA-1'}).run()).review,last.review);
+ assert.equal((await h.call('listReviews',{projectKey:'QA'}).run()).length,1);
+ const before=structuredClone(f.maps[V].get('review:1'));assert.equal((await h.admin('close')).phase,'closed');
+ await assert.rejects(h.call('getReview',{issueKey:'QA-1'}).run(),r6Held);assert.deepEqual(f.maps[V].get('review:1'),before);
+});
+test('D35 R65D1: excluded environments, production, staging, wrong ARI and site held before Jira or storage',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',qaOpts);
+ for(const mutate of [...QA_OLD.map(id=>r=>{moveEnv(r.context,id);r.event.environment.id=id;}),
+ r=>{moveEnv(r.context,QA_ENV,'PRODUCTION');},r=>{moveEnv(r.context,QA_ENV,'STAGING');},
+ r=>{r.context.environmentAri.toString=()=>other;},r=>{r.context.installation.contexts[0].cloudId=QA_SITE_B;}])await assert.rejects(h.capture(mutate),r6Held);
+ for(const id of [...QA_OLD,other]){const q=h.call('nativeAdmin',{action:'status'});moveEnv(q.j.r.context,id);await assert.rejects(q.run(),r6Held);assert.equal(q.j.calls.length,0);}
+ assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65D1: config must pin exact environment and exclusions; conflicting selectors and mode fail closed',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',qaOpts);
+ for(const c of [{...h.config,excludedEnvironmentIds:[]},{...h.config,excludedEnvironmentIds:[...QA_OLD,QA_ENV]},{...h.config,excludedEnvironmentIds:[QA_OLD[0],QA_OLD[0],QA_OLD[1]]},{...h.config,environmentType:'STAGING'},{...h.config,environmentId:other},{...h.config,excludedEnvironmentIds:[...QA_OLD,other]}]){
+  h.provider.readConfig=()=>structuredClone(c);await assert.rejects(h.capture(),r6Held);
+ }h.provider.readConfig=()=>structuredClone(h.config);
+ h.env[K]='{}';await assert.rejects(h.capture(),r6Held);delete h.env[K];
+ h.env[NATIVE_SELECTOR]='isolated-v1';await assert.rejects(h.capture(),r6Held);
+ assert.equal(f.reads(),0);assert.equal(f.tx(),0);
+});
+test('D35 R65D1: old E1 cannot admit development or forged capability and real capability cannot cross invocation',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',qaOpts),q=h.call('getReview',{issueKey:'QA-1'}),context=q.j.r.context;
+ const scope=JSON.parse(h.envelope('prepare').release.statement).scope,env={...h.env};delete env[NATIVE_SELECTOR];env[K]=JSON.stringify({schema:1,entries:[scope]});
+ let verifies=0;const a={context,env,operation:'getReview',verifyDeployment:async()=>{verifies++;return true;}};
+ await assert.rejects(admitD35Staging(a));await assert.rejects(admitD35Staging({...a,nativeQa:{environmentId:QA_ENV}}));assert.equal(verifies,0);
+ const cap=createNativeQaCapability(context,h.config);assert.equal((await admitD35Staging({...a,nativeQa:cap})).environmentType,'DEVELOPMENT');
+ context.invocationId=randomUUID();await assert.rejects(admitD35Staging({...a,nativeQa:cap}));assert.equal(verifies,1);
+});
+test('D35 R65D1: two separate synthetic sites with same logical issue and shared anchors cannot exchange receipts or policy',async()=>{
+ const a=fixture(),b=fixture(other),sites=[SITE,QA_SITE_B],x=r6(a,'1.2.3',{...qaOpts,sites}),y=r6(b,'1.2.3',{...qaOpts,sites,cloudId:QA_SITE_B,keys:x.keys});
+ for(const h of [x,y]){await h.capture();await h.admin('prepare');await h.admin('open');}
+ await x.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run();assert.equal(b.maps[V].size,0);
+ const p=b.maps[J].get(NATIVE_POLICY_KEY);b.maps[J].set(NATIVE_POLICY_KEY,structuredClone(a.maps[J].get(NATIVE_POLICY_KEY)));
+ await assert.rejects(y.call('getReview',{issueKey:'QA-1'}).run(),r6Held);b.maps[J].set(NATIVE_POLICY_KEY,p);
+ const r=b.maps[J].get(B);b.maps[J].set(B,structuredClone(a.maps[J].get(B)));
+ await assert.rejects(y.call('getReview',{issueKey:'QA-1'}).run(),r6Held);b.maps[J].set(B,r);
+ assert.equal((await y.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run()).review.revision,1);
+ assert.equal(a.maps[V].get('review:1').revision,'1');
+});
+test('D35 R65D1: context/selector/config withdrawal during Jira response fences QA write',async()=>{
+ for(const change of ['context','selector','config']){
+  const f=fixture(),h=r6(f,'1.2.3',qaOpts);await h.capture();await h.admin('prepare');await h.admin('open');const n=f.tx();
+  const q=h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}});
+  q.j.transform(()=>{if(change==='context')moveEnv(q.j.r.context,QA_OLD[0]);else if(change==='selector')h.env[NATIVE_SELECTOR]='isolated-v1';else h.provider.readConfig=()=>({...h.config,excludedEnvironmentIds:[...QA_OLD,other]});return null;});
+  await assert.rejects(q.run(),r6Held);assert.equal(f.tx(),n);assert.equal(f.maps[V].size,0);
+ }
+});
+test('D35 R65D1: independent QA close fences pending write even without ordinary policy; historical storage held',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',qaOpts);f.maps.kvs.set('historical',{original:true});await assert.rejects(h.capture(),r6Held);assert.equal(f.tx(),0);
+ assert.deepEqual(f.maps.kvs.get('historical'),{original:true});
+ const g=fixture(),k=r6(g,'1.2.3',qaOpts);await k.capture();await k.admin('prepare');await k.admin('open');
+ g.hook(async()=>{g.maps[J].delete(NATIVE_POLICY_KEY);assert.equal((await k.admin('close')).phase,'closed');});
+ await assert.rejects(k.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ assert.equal(g.maps[V].size,0);assert.equal(g.maps[J].get(R).payload.phase,'closed');
 });

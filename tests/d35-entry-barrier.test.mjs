@@ -71,3 +71,14 @@ test('D35 R6: actual native selector holds all three entrypoints; admin is regis
   try{if(path.endsWith('forge-audit.js'))assert.deepEqual(await m.handler(),{statusCode:500});else await assert.rejects(m.handler({}),blocked);assert.deepEqual(m.calls,[]);}finally{m.dispose();}
  }
 });
+
+test('D35 R65D1: QA selector holds every real entrypoint with default provider null',async()=>{
+ const env={[NATIVE_SELECTOR]:'isolated-qa-v1'},r=await load('src/index.js',env);
+ try{assert.deepEqual(Object.keys(r.handler).sort(),['command','evaluationAdmission','getReview','listReviews','nativeAdmin']);
+ for(const f of Object.values(r.handler))await assert.rejects(f({payload:{}}),blocked);
+ assert.deepEqual(r.calls,[]);}finally{r.dispose();}
+ for(const path of ['src/privacy/forge-installation.js','src/privacy/forge-audit.js']){
+  const m=await load(path,{[NATIVE_SELECTOR]:'isolated-qa-v1'});
+  try{if(path.endsWith('forge-audit.js'))assert.deepEqual(await m.handler(),{statusCode:500});else await assert.rejects(m.handler({}),blocked);assert.deepEqual(m.calls,[]);}finally{m.dispose();}
+ }
+});

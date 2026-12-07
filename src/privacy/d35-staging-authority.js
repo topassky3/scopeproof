@@ -31,7 +31,31 @@ function validEntry(e,close){
  return e.issues.every(i=>exact(i,['id','key'])&&numeric(i.id)&&issueKey(i.key)&&i.key.startsWith(e.projectKey+'-'))&&
  new Set(e.issues.map(i=>i.id)).size===e.issues.length&&new Set(e.issues.map(i=>i.key)).size===e.issues.length;
 }
-function resolve(context,env,operation){
+// R6.5D.1: invocation-local capability, minted only by trusted backend code.
+ // It is neither a JSON credential nor a substitute for the signed phase grant.
+const qaCapabilities=new WeakMap();
+function qaIdentity(c){
+ const i=c.installationAri,e=c.environmentAri,a=c.appAri,x=c.installation;
+ if(c.environmentType!=='DEVELOPMENT'||a.appId!==APP_ID||a.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||
+ !uuid(e.environmentId)||e.toString()!=='ari:cloud:ecosystem::environment/'+APP_ID+'/'+e.environmentId||
+ !uuid(i.installationId)||i.toString()!=='ari:cloud:ecosystem::installation/'+i.installationId||
+ x?.ari?.installationId!==i.installationId||x.ari.toString()!==i.toString()||
+ !Array.isArray(x.contexts)||x.contexts.length!==1||x.contexts[0].resourceOwner!=='jira'||!uuid(x.contexts[0].cloudId)||
+ !uuid(c.invocationId)||!version(c.appVersion)||!['scopeproof-issue','scopeproof-project','main-resolver','scopeproof-install-capture'].includes(c.moduleKey))fail();
+ return {environmentId:e.environmentId,installationId:i.installationId,cloudId:x.contexts[0].cloudId,invocationId:c.invocationId,version:c.appVersion,moduleKey:c.moduleKey};
+}
+export function createNativeQaCapability(context,config){
+ const id=qaIdentity(context);
+ if(config?.environmentType!=='DEVELOPMENT'||config.environmentId!==id.environmentId||
+ !Array.isArray(config.excludedEnvironmentIds)||config.excludedEnvironmentIds.length<3||config.excludedEnvironmentIds.length>64||
+ !config.excludedEnvironmentIds.every(uuid)||new Set(config.excludedEnvironmentIds).size!==config.excludedEnvironmentIds.length||
+ config.excludedEnvironmentIds.includes(id.environmentId)||!Array.isArray(config.sites)||!config.sites.includes(id.cloudId))fail();
+ const cap=Object.freeze(Object.create(null));qaCapabilities.set(cap,Object.freeze(id));return cap;
+}
+function resolve(context,env,operation,nativeQa){
+ const qa=nativeQa!==undefined;
+ if(qa&&(!['getReview','command','listReviews'].includes(operation)||!qaCapabilities.has(nativeQa)||
+ !sameRecordValue(qaCapabilities.get(nativeQa),qaIdentity(context))))fail();
  if(!d35StagingSelected(env)||!Object.entries(BASE).every(([k,v])=>own(env,k)&&env[k]===v)||
  Object.keys(env).some(k=>k.startsWith('SCOPEPROOF_')&&!own(BASE,k)&&![STAGING_AUTHORITY,STAGING_CLOSE_AUTHORITY].includes(k)))return fail();
  // Presence of CLOSE selects terminal-only mode, even if ordinary config
@@ -46,7 +70,7 @@ function resolve(context,env,operation){
  !Array.isArray(registry.entries)||registry.entries.length<1||registry.entries.length>20||
  !registry.entries.every(e=>validEntry(e,close))||new Set(registry.entries.map(e=>e.installationId)).size!==registry.entries.length)return fail();
  const installationId=context.installationAri.installationId,environmentId=context.environmentAri.environmentId;
- if(context.environmentType!=='STAGING'||context.appAri.appId!==APP_ID||
+ if(context.environmentType!==(qa?'DEVELOPMENT':'STAGING')||context.appAri.appId!==APP_ID||
  context.appAri.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(installationId)||!uuid(environmentId)||
  context.installationAri.toString()!=='ari:cloud:ecosystem::installation/'+installationId)return fail();
  const e=registry.entries.find(x=>x.installationId===installationId&&x.environmentId===environmentId);
@@ -56,18 +80,18 @@ function resolve(context,env,operation){
  }else if(['getReview','command','listReviews'].includes(operation)){
   if(e.phase!=='evaluate'||!['scopeproof-project','scopeproof-issue','main-resolver'].includes(context.moduleKey))return fail();
  }else return fail();
- return Object.freeze({appId:APP_ID,environmentType:'STAGING',moduleKey:context.moduleKey,operation,...e,
+ return Object.freeze({appId:APP_ID,environmentType:context.environmentType,moduleKey:context.moduleKey,operation,...e,
  issues:Object.freeze(e.issues.map(i=>Object.freeze({...i}))),writesEnabled:false,releaseReady:false,reportEligible:false,rightsComplete:false,completeInstallation:false});
 }
 // An injected independent verifier must check actual deployed artifact and
 // operator approval out of band. It receives only the scoped binding. Never
 // substitute a config string, browser value or successful local test for it.
 // Re-resolve after the asynchronous callback; no platform call in this module.
-export async function admitD35Staging({context,env,operation,verifyDeployment}={}){
+export async function admitD35Staging({context,env,operation,verifyDeployment,nativeQa}={}){
  try{
-  const first=resolve(context,env,operation);
+  const first=resolve(context,env,operation,nativeQa);
   if(typeof verifyDeployment!=='function'||await verifyDeployment(first)!==true)return fail();
-  const last=resolve(context,env,operation);
+  const last=resolve(context,env,operation,nativeQa);
   if(!sameRecordValue(first,last))return fail();
   return last;
  }catch{return fail();}

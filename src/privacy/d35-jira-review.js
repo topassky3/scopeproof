@@ -12,7 +12,7 @@ const absentStatus=s=>s===403||s===404;
 const responseOK=r=>r?.ok===true&&r.status===200;
 const expected=(a,i)=>a.issues.some(t=>t.id===i?.id&&t.key===i?.key)&&i.projectId===a.projectId&&i.projectKey===a.projectKey;
 
-export async function runD35JiraReview(deps,{operation,request,getContext,getEnv,verifyDeployment,verifyEvaluation,authorizeActor}={}){
+export async function runD35JiraReview(deps,{operation,request,getContext,getEnv,verifyDeployment,verifyEvaluation,authorizeActor,nativeQa}={}){
  try{
   if(!['getReview','command','listReviews'].includes(operation)||
      [getContext,getEnv,verifyDeployment,verifyEvaluation,authorizeActor,deps?.route,deps?.api?.asUser].some(f=>typeof f!=='function'))fail();
@@ -28,16 +28,16 @@ export async function runD35JiraReview(deps,{operation,request,getContext,getEnv
   function versionMatches(c,a){
    return c?.appVersion===a.version&&c.environmentAri.toString()==='ari:cloud:ecosystem::environment/'+APP_ID+'/'+a.environmentId;
   }
-  const first=await admitD35Staging({context:runtime,env,operation,verifyDeployment});
+  const first=await admitD35Staging({context:runtime,env,operation,verifyDeployment,nativeQa});
   if(!versionMatches(runtime,first))fail();
   const current=async()=>{
    const c=getContext();
-   const a=await admitD35Staging({context:c,env:getEnv(),operation,verifyDeployment:async candidate=>equal(first,candidate)});
+   const a=await admitD35Staging({context:c,env:getEnv(),operation,nativeQa,verifyDeployment:async candidate=>equal(first,candidate)});
    if(!equal(first,a)||!versionMatches(c,a))fail();
    // Explicit operator-scoped test user admission, not a persisted identity map.
    if(await authorizeActor(ctx.accountId,a)!==true)fail();
    const now=getContext();
-   const last=await admitD35Staging({context:now,env:getEnv(),operation,verifyDeployment:async candidate=>equal(first,candidate)});
+   const last=await admitD35Staging({context:now,env:getEnv(),operation,nativeQa,verifyDeployment:async candidate=>equal(first,candidate)});
    if(!equal(first,last)||!versionMatches(now,last))fail();
   };
   const verify=async a=>{await current();if(!equal(a,first)||await verifyDeployment(a)!==true)return false;await current();return true;};
@@ -83,7 +83,7 @@ export async function runD35JiraReview(deps,{operation,request,getContext,getEnv
   // These concrete public-API callbacks replace any supplied mock callbacks.
   // No production dispatch or positive activation flag in this adapter.
   return await runD35Review({...deps,lookupIssue,canEdit,authorizeProject},{
-   context:runtime,env,operation,request:{context:ctx,payload},verifyDeployment:verify,
+   context:runtime,env,operation,nativeQa,request:{context:ctx,payload},verifyDeployment:verify,
    verifyEvaluation:async(b,stage)=>{await current();const allowed=await verifyEvaluation(b,stage);await current();return allowed===true;}
   });
  }catch(e){

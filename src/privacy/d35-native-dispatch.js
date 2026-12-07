@@ -4,7 +4,7 @@ import {createHash,createPublicKey,verify,randomUUID} from 'node:crypto';
 import {APP_ID,BOOTSTRAP_KEY as B} from './fresh-installation.js';
 import {CONTROL_KEY as R} from './managed-writes.js';
 import {D35_CONTROL_SCHEMA,d35ControlMatches,d35ImmutableBinding} from './d35-lifecycle.js';
-import {NATIVE_SELECTOR,STAGING_AUTHORITY,admitD35Staging} from './d35-staging-authority.js';
+import {NATIVE_SELECTOR,STAGING_AUTHORITY,admitD35Staging,createNativeQaCapability} from './d35-staging-authority.js';
 import {NATIVE_R5B} from './minimal-managed-writes.js';
 import {runD35JiraReview} from './d35-jira-review.js';
 import {KNOWN_NAMESPACE_KEYS,createNamespaceObserver} from './namespace-observation.js';
@@ -36,10 +36,12 @@ const row=(revision,payload)=>({revision,token:randomUUID(),payload});
 const rowOK=x=>exact(x,['revision','token','payload'])&&uuid(x.token)&&typeof x.revision==='string'&&/^(0|[1-9][0-9]*)$/.test(x.revision)&&Number.isSafeInteger(Number(x.revision));
 const jobs=KNOWN_NAMESPACE_KEYS.filter(([s,k])=>s==='job'&&k!==B&&k!==R).map(([,k])=>k);
 const ui=['scopeproof-issue','scopeproof-project','main-resolver'];
-const envOK=e=>e&&e[NATIVE_SELECTOR]==='isolated-v1'&&Object.entries(BASE).every(([k,v])=>e[k]===v)&&Object.keys(e).every(k=>!k.startsWith('SCOPEPROOF_')||k===NATIVE_SELECTOR||Object.hasOwn(BASE,k));
-function configOK(c){
+const envOK=(e,mode)=>e&&['isolated-v1','isolated-qa-v1'].includes(mode)&&Object.hasOwn(e,NATIVE_SELECTOR)&&e[NATIVE_SELECTOR]===mode&&Object.entries(BASE).every(([k,v])=>e[k]===v)&&Object.keys(e).every(k=>!k.startsWith('SCOPEPROOF_')||k===NATIVE_SELECTOR||Object.hasOwn(BASE,k));
+function configOK(c,qa){
  assertPlainMinimalJson(c,512);
- return exact(c,['sites','actors','knownIdentifiers','approvedText'])&&Buffer.byteLength(JSON.stringify(c))<=3072&&list(c.sites,20,uuid)&&list(c.actors,20,actor)&&list(c.knownIdentifiers,99,actor)&&list(c.approvedText,256,text)&&c.actors.every(a=>c.knownIdentifiers.includes(a));
+ const fields=['sites','actors','knownIdentifiers','approvedText'];
+ if(qa)fields.push('environmentType','environmentId','excludedEnvironmentIds');
+ return exact(c,fields)&&(!qa||c.environmentType==='DEVELOPMENT'&&uuid(c.environmentId)&&list(c.excludedEnvironmentIds,64,uuid)&&c.excludedEnvironmentIds.length>=3&&!c.excludedEnvironmentIds.includes(c.environmentId))&&Buffer.byteLength(JSON.stringify(c))<=3072&&list(c.sites,20,uuid)&&list(c.actors,20,actor)&&list(c.knownIdentifiers,99,actor)&&list(c.approvedText,256,text)&&c.actors.every(a=>c.knownIdentifiers.includes(a));
 }
 function key(pem){if(typeof pem!=='string'||pem.length>1024||!pem.startsWith('-----BEGIN PUBLIC KEY-----'))fail();const k=createPublicKey(pem);if(k.asymmetricKeyType!=='ed25519')fail();return k;}
 function signed(e,k,domain){
@@ -48,26 +50,31 @@ function signed(e,k,domain){
  const sig=Buffer.from(e.signature,'base64url');if(sig.length!==64||sig.toString('base64url')!==e.signature||!verify(null,Buffer.from(domain+'\n'+e.statement),k,sig))fail();
  const s=JSON.parse(e.statement);assertPlainMinimalJson(s,2048);if(JSON.stringify(s)!==e.statement)fail();return s;
 }
-function identity(c){
+function identity(c,qa,config){
  const i=c.installationAri,e=c.environmentAri,a=c.appAri,x=c.installation;
- if(c.environmentType!=='STAGING'||a.appId!==APP_ID||a.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(i.installationId)||!uuid(e.environmentId)||
+ if(c.environmentType!==(qa?'DEVELOPMENT':'STAGING')||qa&&(e.environmentId!==config.environmentId||config.excludedEnvironmentIds.includes(e.environmentId))||a.appId!==APP_ID||a.toString()!=='ari:cloud:ecosystem::app/'+APP_ID||!uuid(i.installationId)||!uuid(e.environmentId)||
  i.toString()!=='ari:cloud:ecosystem::installation/'+i.installationId||e.toString()!=='ari:cloud:ecosystem::environment/'+APP_ID+'/'+e.environmentId||
  !uuid(c.invocationId)||!x||x.ari.installationId!==i.installationId||x.ari.toString()!==i.toString()||!Array.isArray(x.contexts)||x.contexts.length!==1||
  x.contexts[0].resourceOwner!=='jira'||!uuid(x.contexts[0].cloudId)||!version(c.appVersion))fail();
- return {appId:APP_ID,environmentId:e.environmentId,installationId:i.installationId,cloudId:x.contexts[0].cloudId,version:c.appVersion,invocationId:c.invocationId,moduleKey:c.moduleKey};
+ return {appId:APP_ID,environmentType:c.environmentType,environmentId:e.environmentId,installationId:i.installationId,cloudId:x.contexts[0].cloudId,version:c.appVersion,invocationId:c.invocationId,moduleKey:c.moduleKey};
 }
 const projected=scope=>({...BASE,[STAGING_AUTHORITY]:JSON.stringify({schema:1,entries:[scope]})});
 const summary=(phase,extra={})=>({phase,...extra,releaseReady:false,rightsComplete:false});
 export async function runD35NativeDispatch(deps,{entry,operation,request,event,getContext,getEnv,provider}={}){
  try{
-  if(provider?.isolated!==true||typeof provider.readConfig!=='function'||!envOK(getEnv()))fail();
-  const start=identity(getContext()),config=structuredClone(provider.readConfig());
-  if(!configOK(config)||!config.sites.includes(start.cloudId))fail();
+  if(provider?.isolated!==true||typeof provider.readConfig!=='function')fail();
+  const env=getEnv(),mode=env?.[NATIVE_SELECTOR],qa=mode==='isolated-qa-v1';
+  if(!envOK(env,mode))fail();
+  const config=structuredClone(provider.readConfig());
+  if(!configOK(config,qa))fail();
+  const context=getContext(),start=identity(context,qa,config);
+  if(!config.sites.includes(start.cloudId))fail();
+  const nativeQa=qa?createNativeQaCapability(context,config):undefined;
   const digest=hash(config),release=key(provider.releasePublicKey),ordinary=key(provider.ordinaryPublicKey),close=key(provider.closePublicKey);
   if(new Set([release,ordinary,close].map(k=>k.export({type:'spki',format:'der'}).toString('hex'))).size!==3)fail();
   let last=-1;
   const now=()=>{const n=(provider.clock??Date.now)();if(!ms(n)||n<last)fail();last=n;return n;};
-  const gate=()=>{if(!envOK(getEnv())||!equal(identity(getContext()),start)||!equal(provider.readConfig(),config))fail();return now();};
+  const gate=()=>{if(!envOK(getEnv(),mode)||!equal(identity(getContext(),qa,config),start)||!equal(provider.readConfig(),config))fail();return now();};
   const timed=s=>{const n=gate();if(!ms(s.issuedAt)||!ms(s.expiresAt)||s.issuedAt>n||s.expiresAt<=n||s.expiresAt-s.issuedAt>3600000)fail();};
   gate();
   const {kvs,Filter,FilterConditions,api,route}=deps,obs=createNamespaceObserver({kvs}),get=k=>obs.read('job',k);
@@ -111,8 +118,8 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    if(res?.ok!==true||res.status!==200||(await res.json())?.permissions?.ADMINISTER?.havePermission!==true)fail();gate();
   }
   async function scopeOK(scope){
-   const a=await admitD35Staging({context:getContext(),env:projected(scope),operation:'getReview',verifyDeployment:async x=>x.version===start.version});
-   if(a.installationId!==start.installationId||a.environmentId!==start.environmentId)fail();return d35ImmutableBinding(a);
+   gate();const a=await admitD35Staging({context:getContext(),env:projected(scope),operation:'getReview',nativeQa,verifyDeployment:async x=>x.version===start.version});
+   gate();if(a.installationId!==start.installationId||a.environmentId!==start.environmentId||a.environmentType!==start.environmentType)fail();return d35ImmutableBinding(a);
   }
   async function grant(envelopes,kind,live=true){
    if(!exact(envelopes,kind==='close'?['close']:['release','ordinary']))fail();
@@ -134,6 +141,8 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
    if(exact(q,['action'])&&q.action==='status'){
     const r=await get(B),c=await get(R),p=await get(P);await admin();
     if(!rowOK(r)||!['native-install-event-v2','native-install-promoted'].includes(r.payload?.kind)||r.payload.installationId!==start.installationId)fail();
+    if(qa){const capture=r.payload.kind==='native-install-promoted'?r.payload.capture:r;
+     if(!rowOK(capture)||capture.payload?.kind!=='native-install-event-v2'||capture.payload.configDigest!==digest||capture.payload.environmentId!==start.environmentId||capture.payload.installationId!==start.installationId||capture.payload.cloudId!==start.cloudId||capture.payload.version!==start.version)fail();}
     return summary(c?.payload?.phase??'captured',{version:start.version,receiptToken:r.token,controlToken:c?.token??null,policyToken:p?.token??null});
    }
    if(!exact(q,['action','envelopes'])||!['prepare','open','close'].includes(q.action))fail();
@@ -165,7 +174,7 @@ export async function runD35NativeDispatch(deps,{entry,operation,request,event,g
     if(!equal(await get(P),p)||!equal(await get(B),r))fail();
     const control=await get(R);if(!d35ControlMatches(control,binding)||control.payload.phase!=='open')fail();}check();return true;};
   const result=await runD35JiraReview({...deps,nativeExperiment:NATIVE_R5B,nativeFence:{key:P,receipt:r,policy:p},approvedText:config.approvedText,knownIdentifiers:config.knownIdentifiers},{
-   operation,request,getContext,getEnv:()=>{check();return projected(s.scope);},
+   operation,request,getContext,nativeQa,getEnv:()=>{check();return projected(s.scope);},
    verifyDeployment:async a=>{check();return equal(d35ImmutableBinding(a),binding)&&a.version===s.scope.version;},
    authorizeActor:async id=>{check();return id===actorId;},verifyEvaluation:async(b,stage)=>equal(b,binding)&&await current(stage)});
   return operation==='listReviews'?result:{...result,d35Mode:'staging-minimized'};
