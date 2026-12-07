@@ -49,7 +49,7 @@ export function initializeD35AuthorityStore({path,permitPublicKey,instanceId}={}
   closeSync(openSync(path,'wx',0o600));
   db=new DatabaseSync(path);configure(db);
   transaction(db,()=>{
-   db.exec("CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL) STRICT; CREATE TABLE ledger (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL) STRICT; CREATE TABLE claims (nonce TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;");
+   db.exec("CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL) STRICT; CREATE TABLE ledger (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL) STRICT; CREATE TABLE claims (nonce TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT; CREATE TABLE transport_nonces (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL) STRICT;");
    db.prepare('INSERT INTO meta VALUES (1,?)').run(JSON.stringify(m));
   });
  }catch{fail();}finally{if(db)db.close();}
@@ -125,6 +125,16 @@ export function openD35AuthorityStore({path,permitPublicKey,instanceId,clock=Dat
      Number.isSafeInteger(old.claimedAt)&&old.claimedAt>=p.issuedAt&&old.claimedAt<p.expiresAt;
    }catch{return false;}
   }
-  return Object.freeze({read,compareAndSwap,readPermit,claimPermit,matchesClaim,close(){if(!closed){db.close();closed=true;}}});
+  // Durable bounded replay fence. Store only a hash of a random message nonce;
+  // no JWT, account ID, request body or credential. No automatic purge/reset.
+  function consumeNonce(digest,expires){
+   try{return transaction(db,()=>{
+    const n=time();if(typeof digest!=='string'||! /^[a-f0-9]{64}$/.test(digest)||!Number.isSafeInteger(expires)||expires<=n||expires-n>60000)fail();
+    if(db.prepare('SELECT 1 FROM transport_nonces WHERE digest=?').get(digest))return false;
+    if(db.prepare('SELECT count(*) AS n FROM transport_nonces').get().n>=100000)fail();
+    db.prepare('INSERT INTO transport_nonces VALUES (?,?)').run(digest,expires);return true;
+   });}catch{fail();}
+  }
+  return Object.freeze({read,compareAndSwap,readPermit,claimPermit,matchesClaim,consumeNonce,close(){if(!closed){db.close();closed=true;}}});
  }catch{if(db)try{db.close();}catch{}fail();}
 }
