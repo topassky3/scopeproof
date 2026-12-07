@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,generateKeyPairSync,sign} from 'node:crypto';
+import {runD35NativeExperiment} from '../src/privacy/d35-native-experiment.js';
 import {createD35VersionBroker} from '../src/privacy/d35-version-broker.js';
 import {sameRecordValue as exactRecord} from '../src/shared/record-equality.js';
 import {createD35HostedDispatch,runD35Hosted,hostedD35Authority} from '../src/privacy/d35-hosted-dispatch.js';
@@ -486,5 +487,76 @@ test('D35 R4: measure composed authority amplification without network or activa
  await measure('observe','observe');assert.equal((await measure('close','close')).phase,'closed');
  console.log('D35_R4_BUDGET='+JSON.stringify(measurements));
  // The benchmark must NOT silently enable production or approve deployment.
+ assert.equal(hostedD35Authority(),null);
+});
+
+const nativeReleaseKeys=generateKeyPairSync('ed25519'),nativePolicyKeys=generateKeyPairSync('ed25519');
+function nativeFixture(f,operation='command',payload={issueKey:'QA-1',command:{...add,expectedRevision:0}}){
+ const j=jiraFixture(f,operation,payload);j.r.context.invocationId=randomUUID();
+ let now=1000000,bundleReads=0;
+ const binding={appId:APP_ID,...JSON.parse(j.r.env[K]).entries[0]};
+ const release={schema:1,binding,buildTag:'scopeproof-synthetic-native',evidenceDigest:'c'.repeat(64),issuedAt:new Date(now-1000).toISOString(),expiresAt:new Date(now+600000).toISOString()};
+ const policy={schema:1,binding,evidenceDigest:release.evidenceDigest,issuedAt:now-1000,expiresAt:now+600000,actors:[A,U],approvedText:approved,knownIdentifiers:[A,U,DENIED]};
+ const seal=(s,k)=>{const statement=JSON.stringify(s);return {statement,signature:sign(null,Buffer.from(statement),k.privateKey).toString('base64url')};};
+ let bundle={deployment:seal(release,nativeReleaseKeys),policy:seal(policy,nativePolicyKeys)};
+ const options={operation,request:j.r.request,getContext:()=>j.r.context,getEnv:()=>j.r.env,isolated:true,clock:()=>now,
+  releasePublicKey:nativeReleaseKeys.publicKey.export({type:'spki',format:'pem'}),policyPublicKey:nativePolicyKeys.publicKey.export({type:'spki',format:'pem'}),
+  readBundle:()=>{bundleReads++;return structuredClone(bundle);}};
+ return {j,options,run:()=>runD35NativeExperiment(j.deps,options),reads:()=>bundleReads,withdraw:()=>{bundle=null;},advance:n=>{now+=n;},
+  changePolicy:changes=>{bundle.policy=seal({...policy,...changes},nativePolicyKeys);},
+  corrupt:()=>{bundle.policy.signature='a'.repeat(86);}};
+}
+const nativeHeld=/D35_NATIVE_EXPERIMENT_HELD/;
+test('D35 R5: native signed evaluation preserves original workflow and measures actual adapter calls',async()=>{
+ const f=fixture();await opened(f);const measurements=[];
+ const run=async(name,operation,payload)=>{
+  const h=nativeFixture(f,operation,payload),n=f.reads(),t=f.tx(),start=performance.now(),result=await h.run();
+  measurements.push({name,authorityRemote:0,jiraGET:h.j.calls.length,localBundleReads:h.reads(),mockStorageReads:f.reads()-n,transactions:f.tx()-t,localMs:Math.round((performance.now()-start)*100)/100});
+  assert.ok(h.j.calls.every(c=>c.options.method==='GET'));return result;
+ };
+ const cmd1=await run('create','command',{issueKey:'QA-1',command:{...add,expectedRevision:0}});assert.equal(cmd1.review.revision,1);
+ const cmd2=await run('update','command',{issueKey:'QA-1',command:{...add,title:'Requirement 2',expectedRevision:1}});assert.equal(cmd2.review.revision,2);
+ const reload=await run('reload','getReview',{issueKey:'QA-1'});assert.deepEqual(reload.review,cmd2.review);
+ assert.equal((await run('list-one','listReviews',{projectKey:'QA'})).length,1);
+ console.log('D35_R5_NATIVE_BUDGET='+JSON.stringify(measurements));
+ assert.equal(hostedD35Authority(),null);
+});
+test('D35 R5: unsigned policy, wrong digest, scope, actor and same keys denied before Jira or storage',async()=>{
+ const f=fixture();await opened(f);const n=f.reads(),tx=f.tx();
+ for(const kind of ['signature','digest','actor','scope','keys','production','isolated','expired']){
+  const h=nativeFixture(f);
+  if(kind==='signature')h.corrupt();
+  if(kind==='digest')h.changePolicy({evidenceDigest:'d'.repeat(64)});
+  if(kind==='actor')h.j.r.request.context.accountId=DENIED;
+  if(kind==='scope')h.j.r.context.installationAri.installationId=other;
+  if(kind==='keys')h.options.policyPublicKey=h.options.releasePublicKey;
+  if(kind==='production')h.j.r.context.environmentType='PRODUCTION';
+  if(kind==='isolated')h.options.isolated=false;
+  if(kind==='expired')h.advance(600000);
+  await assert.rejects(h.run(),nativeHeld);assert.equal(h.j.calls.length,0);
+ }assert.equal(f.reads(),n);assert.equal(f.tx(),tx);
+});
+test('D35 R5: local bundle withdrawal or invocation change during Jira response denies before write',async()=>{
+ const f=fixture();await opened(f);const n=f.tx();
+ for(const kind of ['withdraw','context','expiry']){
+  const h=nativeFixture(f);h.j.afterResponse(()=>{if(kind==='withdraw')h.withdraw();if(kind==='context')h.j.r.context.invocationId=randomUUID();if(kind==='expiry')h.advance(600000);});
+  await assert.rejects(h.run(),nativeHeld);assert.equal(f.tx(),n);
+ }
+});
+test('D35 R5: withdrawal after commit returns unknown reload, preserves actual committed review',async()=>{
+ const f=fixture();await opened(f);const h=nativeFixture(f);f.after(h.withdraw);
+ await assert.rejects(h.run(),/D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/);
+ assert.equal(f.maps[V].get('review:1').revision,'1');
+});
+test('D35 R5: terminal control fences prepared native command and preserves history',async()=>{
+ const f=fixture();await opened(f);await nativeFixture(f).run();
+ const h=nativeFixture(f,'command',{issueKey:'QA-1',command:{...add,title:'Requirement 2',expectedRevision:1}});
+ f.hook(async()=>{assert.equal((await f.run('close')).phase,'closed');});
+ await assert.rejects(h.run(),/D35_NATIVE_EXPERIMENT_HELD|D35_REVIEW_OUTCOME_UNKNOWN_RELOAD/);
+ assert.equal(f.maps[V].get('review:1').revision,'1');assert.equal(f.maps[J].get(R).payload.phase,'closed');
+});
+test('D35 R5: experiment not wired into real entrypoints, manifest or default authority',()=>{
+ for(const p of ['src/index.js','src/privacy/forge-installation.js','src/privacy/forge-audit.js','src/privacy/d35-hosted-dispatch.js','manifest.yml'])
+  assert.doesNotMatch(readFileSync(new URL('../'+p,import.meta.url),'utf8'),/d35-native-experiment|runD35NativeExperiment/);
  assert.equal(hostedD35Authority(),null);
 });

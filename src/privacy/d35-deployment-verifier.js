@@ -35,7 +35,7 @@ function anchor(pem){
  if(typeof pem!=='string'||pem.length>1024||!pem.startsWith('-----BEGIN PUBLIC KEY-----'))fail();
  const k=createPublicKey(pem);if(k.asymmetricKeyType!=='ed25519')fail();return k;
 }
-function verifyEnvelope(envelope,key,a,now){
+export function verifyEnvelope(envelope,key,a,now){
  assertPlainMinimalJson(envelope,8);
  if(!exact(envelope,['statement','signature'])||typeof envelope.statement!=='string'||Buffer.byteLength(envelope.statement)>16384||
  typeof envelope.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(envelope.signature))fail();
