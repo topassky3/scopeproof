@@ -3,6 +3,7 @@
 // it is NOT a platform signature or remote byte-level integrity proof.
 import {createPublicKey,verify} from 'node:crypto';
 import {APP_ID} from './fresh-installation.js';
+import {D35_OBSERVATION_MS} from './d35-version-broker.js';
 import {assertPlainMinimalJson} from './minimal-persistent-schema.js';
 import {sameRecordValue as equal} from '../shared/record-equality.js';
 const exact=(o,k)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
@@ -97,7 +98,9 @@ export function createD35DeploymentVerifier({getContext,readEvidence,normalPubli
    if(observationBroker&&await observationBroker.confirm(a,observation)!==true)fail();
    // Re-read after the asynchronous shared observation confirmation.
    if(observationBroker){const last=await readEvidence(purpose,structuredClone(binding(a)));verifyEnvelope(last,key,a,time());if(!equal(initial,last))fail();}
-   if(!equal(initial,final)||!contextMatches(context(),a)||time()>=Date.parse(s.expiresAt)||(!observationBroker&&time()-cache.at>30000))fail();
+   const end=time();
+   if(observationBroker&&(!Number.isSafeInteger(observation.observedAt)||observation.observedAt<0||end<observation.observedAt||end-observation.observedAt>=D35_OBSERVATION_MS||observation.installationId!==a.installationId||observation.environmentId!==a.environmentId||observation.version!==a.version))fail();
+   if(!equal(initial,final)||!contextMatches(context(),a)||end>=Date.parse(s.expiresAt)||(!observationBroker&&end-cache.at>30000))fail();
    return true;
   }catch{held=true;return false;}
  };

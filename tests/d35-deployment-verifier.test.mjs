@@ -105,3 +105,14 @@ test('D35 E4B: shared mutable evidence cannot change between checks',async()=>{
  f.hook(()=>Object.assign(e,seal({...f.s,buildTag:'other-build'})));
  assert.equal(await f.make()(f.a),false);
 });
+
+test('D35 R1: shared observation expires during final evidence read and cannot authorize result',async()=>{
+ const f=fixture();let reads=0;const original=f.deps.readEvidence;
+ f.deps.readEvidence=async(...args)=>{const e=await original(...args);if(++reads===3)f.clock(now+360000);return e;};
+ f.deps.observationBroker={observe:async()=>({installationId:I,environmentId:E,version:f.a.version,observedAt:now}),confirm:async()=>true};
+ assert.equal(await f.make()(f.a),false);assert.equal(f.calls.length,0);
+});
+test('D35 R1: shared observation failure never falls back to direct platform call',async()=>{
+ const f=fixture();f.deps.observationBroker={observe:async()=>null,confirm:async()=>assert.fail('confirm')};
+ assert.equal(await f.make()(f.a),false);assert.equal(f.calls.length,0);
+});
