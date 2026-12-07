@@ -3,6 +3,7 @@
 // The caller supplies an isolated synthetic installation and a trusted gate.
 import { randomUUID } from 'node:crypto';
 import { createReviewStore } from '../review-store.js';
+import { storedReviewRow } from '../review-read.js';
 import { sameRecordValue } from '../shared/record-equality.js';
 import { CONTROL_KEY } from './managed-writes.js';
 import { MINIMAL } from './actor-mode.js';
@@ -106,6 +107,47 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    async legacyGet(key){
      await gate('read');await noLegacy(key);return undefined;
    },
+   // Internal synthetic project listing. Authorization callbacks must be
+   // server-owned, not supplied by a browser. A null issue means denied/not found;
+   // all other errors fail the listing rather than hide storage problems.
+   async listAuthorized({context,projectKey}={}, {authorizeProject,lookupIssue}={}){
+     if(typeof context?.accountId!=='string'||!context.accountId.trim()||
+        projectKey!==binding.projectKey||typeof authorizeProject!=='function'||typeof lookupIssue!=='function')
+       fail('MINIMAL_TX_LIST_AUTHORITY');
+     const project=async()=>{
+       const p=await safeRead(()=>authorizeProject(context,binding.projectKey));
+       if(p?.id!==binding.projectId||p?.key!==binding.projectKey)fail('MINIMAL_TX_LIST_AUTHORITY');
+     };
+     const lookup=async key=>{
+       const issue=await safeRead(()=>lookupIssue(context,key.slice(7)));
+       if(issue===null)return null;
+       if(!issue||issue.id!==key.slice(7)||issue.projectId!==binding.projectId||
+          issue.projectKey!==binding.projectKey||typeof issue.key!=='string'||
+          !issue.key.startsWith(binding.projectKey+'-')||
+          !/^[A-Z][A-Z0-9_]*-[1-9][0-9]{0,8}$/.test(issue.key)||typeof issue.summary!=='string')
+         fail('MINIMAL_TX_SCOPE');
+       return issue;
+     };
+     await gate('list');await project();
+     const registry=await readControl(),rows=[],seen=new Set();
+     for(const key of registry.payload.keys){
+       const issue=await lookup(key);
+       if(issue===null)continue; // no stored review read for denied issue
+       const value=await readMember(key,registry);
+       const row=storedReviewRow(value.review,issue);
+       if(row.status==='inspection-required'||seen.has(row.issueKey))fail('MINIMAL_TX_LIST_INVALID');
+       const again=await lookup(key);
+       if(again===null)continue;
+       if(again.key!==issue.key)fail('MINIMAL_TX_SCOPE');
+       seen.add(row.issueKey);rows.push(row);
+     }
+     // No global consistent snapshot claim: per-row direct observations, with
+     // registry epoch and project authority rechecked before returning.
+     await project();
+     if(!sameRecordValue(await readControl(),registry))fail('MINIMAL_TX_CONTROL_CHANGED');
+     await gate('list-result');
+     return rows;
+   },
    async createIfAbsent(key,value){
      // Detach before awaits; no writes on failed validation.
      const candidate=detach(key,value,1);
@@ -139,7 +181,7 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
 
 // Only internal trusted callers use this seam. Jira authentication/edit checks
 // remain upstream (createAuthorizedCommand). No live resolver uses this factory.
-// The project list and real installation cutover are deliberately not enabled.
+// Only injected, server-owned synthetic listing callbacks are accepted.
 export function createOfflineMinimalReviewStore(deps){
  const io=createOfflineMinimalIO(deps),projectId=deps.scope.projectId,projectKey=deps.scope.projectKey;
  const store=createReviewStore(io,{actorMode:MINIMAL});
@@ -151,6 +193,7 @@ export function createOfflineMinimalReviewStore(deps){
    return {id:String(issue.id),key:issue.key,summary:issue.summary,projectId,projectKey};
  }
  return Object.freeze({
+   listReviews:request=>io.listAuthorized(request,{authorizeProject:deps.authorizeProject,lookupIssue:deps.lookupIssue}),
    getReview:issue=>store.getReview(issueForUse(issue)),
    command:(issue,command,actor)=>store.command(issueForUse(issue),command,actor)
  });

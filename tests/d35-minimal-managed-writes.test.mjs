@@ -4,7 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { createOfflineMinimalIO,createOfflineMinimalReviewStore,OFFLINE_MINIMAL_SCHEMA } from '../src/privacy/minimal-managed-writes.js';
 import { CONTROL_KEY,createManagedWrites } from '../src/privacy/managed-writes.js';
 import { createAuthorizedCommand } from '../src/privacy/authorized-command.js';
-import { blankReview,applyCommand } from '../src/domain.js';
+import { blankReview,applyCommand,summarize } from '../src/domain.js';
+import { planRevalidation } from '../src/revalidation-planner.js';
+import { buildReviewIntelligence } from '../src/shared/review-intelligence.js';
+import { buildReportDiagnostic,buildJsonReport } from '../src/features/reports/report-intelligence.js';
+import { buildPdfDefinition } from '../src/features/reports/pdf-report.mjs';
 import { applyMinimalCommand } from '../src/privacy/minimal-operation.js';
 const JOB='scopeproof-privacy-job',REVIEW='scopeproof-review';
 const issue=(i=1)=>({id:String(i),key:'QA-'+i,projectId:'42',projectKey:'QA',summary:'Synthetic review'});
@@ -134,4 +138,99 @@ test('D35 C1C: withdrawn authority before commit prevents transaction',async()=>
  const f=fixture();const io=createOfflineMinimalIO({...f.deps,authorize:async stage=>stage!=='commit'});
  const before=snapshot(f);await assert.rejects(()=>io.createIfAbsent('review:1',fresh()),/AUTHORITY/);
  assert.equal(f.transactions(),0);assert.deepEqual(snapshot(f),before);
+});
+
+const at='2026-12-07T00:00:00.000Z';
+const listRequest={context:{accountId:'synthetic:reader'},projectKey:'QA'};
+const listStore=(f,lookupIssue,authorizeProject=async()=>({id:'42',key:'QA'}))=>
+ createOfflineMinimalReviewStore({...f.deps,lookupIssue,authorizeProject});
+const report=r=>buildReportDiagnostic(buildReviewIntelligence(r));
+const json=r=>buildJsonReport(r,summarize(r),report(r),at,'minimized');
+const pdfText=r=>buildPdfDefinition(r,summarize(r),at,report(r)).content.flatMap(row=>(row.stack??[row]).map(node=>node.text)).join('\n');
+
+test('D35 C1D: full nominal/minimal mathematical and minimized JSON parity after each transition',async()=>{
+ const f=fixture();let named=blankReview(issue()),minimal=named;
+ const steps=[...Array.from({length:3},(_,i)=>({type:'addRequirement',title:'Requirement '+(i+1)})),
+  ...Array.from({length:3},(_,i)=>({type:'addEvidence',requirementId:'RQ-0'+(i+1),title:'Passing test '+(i+1),result:'passed'})),
+  {type:'approve',note:'Initial approval'},{type:'publishVersion',requirementId:'RQ-01',title:'Updated first requirement'},
+  {type:'addEvidence',requirementId:'RQ-01',title:'Replacement test',result:'passed'},{type:'approve',note:'Explicit reapproval'},
+  {type:'reject',note:'Human review required'},{type:'approve',note:'Explicit final approval'}];
+ for(const step of steps){
+  const c={...step,expectedRevision:named.revision};
+  // Use distinct simulated acting identities even when wall-clock times coincide.
+  named=applyCommand(named,c,'synthetic:nominal:'+named.revision);
+  const out=await createOfflineMinimalReviewStore(f.deps).command(issue(),c,'synthetic:minimal:'+c.expectedRevision);
+  minimal=(await createOfflineMinimalReviewStore(f.deps).getReview(issue())).review;
+  assert.deepEqual(out.review,minimal);assert.deepEqual(json(minimal),json(named));
+  assert.deepEqual(planRevalidation(minimal),planRevalidation(named));
+  if(minimal.revision===8){
+    assert.equal(out.derived.covered,2);assert.equal(out.derived.mandatory,3);
+    assert.equal(out.derived.status,'revalidation');
+    assert.equal(planRevalidation(minimal).minimumActions,2);
+    assert.equal(planRevalidation(minimal).retainedEvidence.length,2);
+    for(const r of [minimal,named]){
+      const text=pdfText(r);for(const s of ['Minimum operations: 2','Full revalidation: 4 | Minimal recovery: 2 | Avoided operations: 2','1. Obtain current passing evidence for RQ-01 v2','2. Request explicit approval'])assert.ok(text.includes(s),s);
+    }
+  }
+  if(minimal.revision===9){assert.equal(out.derived.covered,3);assert.equal(out.derived.status,'revalidation');assert.equal(planRevalidation(minimal).minimumActions,1);}
+  if([7,10,12].includes(minimal.revision))assert.equal(out.derived.status,'approved');
+ }
+ assert.equal(f.transactions(),12);
+ assert.ok(!JSON.stringify(snapshot(f)).includes('synthetic:minimal:'));
+ assert.ok(!JSON.stringify(json(minimal)).includes('operation/'));
+});
+test('D35 C1D: concurrent distinct creates preserve registry, explicit reload then retry only missing issue',async()=>{
+ const f=fixture();
+ const results=await Promise.allSettled([1,2].map(i=>f.store.command(issue(i),cmd(0),'synthetic:user')));
+ assert.ok(results.some(r=>r.status==='fulfilled'));
+ assert.deepEqual(f.control().payload.keys,[...f.stores[REVIEW].keys()].sort());
+ for(const i of [1,2]){
+   const current=await f.store.getReview(issue(i));
+   if(current.review.revision===0)await f.store.command(issue(i),cmd(0),'synthetic:user');
+ }
+ assert.deepEqual(f.control().payload.keys,['review:1','review:2']);
+ const updates=await Promise.all([1,2].map(i=>f.store.command(issue(i),cmd(1,'Second requirement'),'synthetic:user')));
+ assert.ok(updates.every(r=>r.review.revision===2));
+});
+test('D35 C1D: project and per-issue authorization filter listing before stored read',async()=>{
+ const f=fixture();for(const i of [1,2])await f.store.command(issue(i),cmd(0),'synthetic:user');
+ // A deliberately unreadable denied row demonstrates no access to its contents.
+ f.stores[REVIEW].set('review:2',{private:'sentinel'});
+ const before=snapshot(f),store=listStore(f,async(_ctx,id)=>id==='1'?issue(1):null);
+ const rows=await store.listReviews(listRequest);
+ assert.equal(rows.length,1);assert.equal(rows[0].issueKey,'QA-1');assert.ok(!JSON.stringify(rows).includes('sentinel'));
+ assert.deepEqual(snapshot(f),before);
+});
+test('D35 C1D: denied project and missing actor never access storage',async()=>{
+ const f=fixture(),store=listStore(f,async()=>{throw Error('unexpected lookup');},async()=>null);
+ await assert.rejects(()=>store.listReviews({...listRequest,context:{}}),/LIST_AUTHORITY/);
+ await assert.rejects(()=>store.listReviews(listRequest),/LIST_AUTHORITY/);
+ assert.equal(f.reads(),0);assert.equal(f.transactions(),0);
+});
+test('D35 C1D: foreign lookup and corrupt accessible record hold entire listing',async()=>{
+ const f=fixture();await f.store.command(issue(),cmd(0),'synthetic:user');
+ const wrong=listStore(f,async()=>issue(2));
+ await assert.rejects(()=>wrong.listReviews(listRequest),/SCOPE/);
+ f.stores[REVIEW].set('review:1',{private:'sentinel'});
+ const store=listStore(f,async()=>issue());
+ await assert.rejects(()=>store.listReviews(listRequest),/MINIMAL_ADMISSION_RECORD_INVALID/);
+});
+test('D35 C1D: issue revocation during listing suppresses row',async()=>{
+ const f=fixture();await f.store.command(issue(),cmd(0),'synthetic:user');let calls=0;
+ const store=listStore(f,async()=>++calls===1?issue():null);
+ assert.deepEqual(await store.listReviews(listRequest),[]);assert.equal(calls,2);
+});
+test('D35 C1D: project revocation and registry epoch changes block list results',async()=>{
+ const f=fixture();await f.store.command(issue(),cmd(0),'synthetic:user');
+ let calls=0;
+ const denied=listStore(f,async()=>issue(),async()=>++calls===1?{id:'42',key:'QA'}:null);
+ await assert.rejects(()=>denied.listReviews(listRequest),/LIST_AUTHORITY/);
+ const changed=listStore(f,async()=>{f.control().token=randomUUID();return issue();});
+ await assert.rejects(()=>changed.listReviews(listRequest),/CONTROL_CHANGED/);
+});
+test('D35 C1D: lookup errors sanitized and no implicit write',async()=>{
+ const f=fixture();await f.store.command(issue(),cmd(0),'synthetic:user');const before=snapshot(f);
+ const store=listStore(f,async()=>{throw Error('private synthetic transport detail');});
+ await assert.rejects(()=>store.listReviews(listRequest),{message:'MINIMAL_TX_READ_FAILED'});
+ assert.deepEqual(snapshot(f),before);
 });
