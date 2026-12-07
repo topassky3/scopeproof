@@ -455,3 +455,36 @@ test('D35 R2: withdrawal during capture prevents success and no implicit event r
  const q=provisionFixture(f);delete q.input.event;await assert.rejects(createD35HostedDispatch(()=>q.authority)(f.deps,q.input),hostedHeld);
  assert.equal(f.tx(),1);
 });
+
+// R4 measurement, not a release admission test. Count the existing verifier
+// seams; translate to R3B wire calls for a warm observation. No real network.
+// Each readEvidence => evidence; observe => observe + confirm (warm);
+// confirm => confirm. A cold reservation adds one complete and one platform GET.
+test('D35 R4: measure composed authority amplification without network or activation',async()=>{
+ const f=fixture(),measurements=[];
+ const measure=async(name,phase,op,payload)=>{
+  const h=hostedFixture(f,phase,op,payload);
+  const calls={evidence:0,observe:0,confirm:0,actor:0,evaluation:0,fresh:0};
+  for(const [field,key] of [['readEvidence','evidence'],['authorizeActor','actor'],['verifyEvaluation','evaluation'],['verifyFresh','fresh']]){
+   const original=h.authority[field];h.authority[field]=async(...args)=>{calls[key]++;return original(...args);};
+  }
+  const broker=h.authority.versionBroker;
+  h.authority.versionBroker={observe:async(...args)=>{calls.observe++;return broker.observe(...args);},confirm:async(...args)=>{calls.confirm++;return broker.confirm(...args);}};
+  const begin=performance.now(),result=await h.run();
+  const warmRemote=calls.evidence+2*calls.observe+calls.confirm;
+  assert.ok(warmRemote>0);assert.equal(calls.evidence,3*calls.observe);assert.equal(calls.confirm,calls.observe);
+  measurements.push({name,...calls,warmRemote,coldExtra:h.apiCalls()?2:0,localMs:Math.round((performance.now()-begin)*100)/100,
+   documentedEgressBudget:phase==='evaluate'?100:null,documentedResolverMs:phase==='evaluate'?25000:null,
+   warmRemoteExceeds100:warmRemote>100});
+  return result;
+ };
+ await measure('capture','capture');await measure('prepare','prepare');await measure('open','open');
+ const created=await measure('create','evaluate','command',{issueKey:'QA-1',command:{...add,expectedRevision:0}});assert.equal(created.review.revision,1);
+ const updated=await measure('update','evaluate','command',{issueKey:'QA-1',command:{...add,title:'Requirement 2',expectedRevision:1}});assert.equal(updated.review.revision,2);
+ const read=await measure('reload','evaluate','getReview',{issueKey:'QA-1'});assert.equal(read.review.revision,2);
+ assert.equal((await measure('list-one','evaluate','listReviews',{projectKey:'QA'})).length,1);
+ await measure('observe','observe');assert.equal((await measure('close','close')).phase,'closed');
+ console.log('D35_R4_BUDGET='+JSON.stringify(measurements));
+ // The benchmark must NOT silently enable production or approve deployment.
+ assert.equal(hostedD35Authority(),null);
+});
