@@ -14,9 +14,9 @@ function setup(n=1){
  const FilterConditions={equalTo:v=>({eq:v}),notExists:()=>({missing:true})};
  const query=map=>({index(){return this},limit(){return this},async getMany(){return {results:[...map.keys()].map(key=>({key}))}}});
  const kvs={async get(k){return clone(ordinary.get(k))},query:()=>query(ordinary),entity:n=>({get:async k=>clone(stores[n].get(k)),query:()=>query(stores[n])}),transact(){
-  const ops=[],tx={check(k,o){ops.push({k,o});return tx},set(k,v,o){ops.push({k,v,o});return tx},async execute(){
+  const ops=[],tx={check(k,o){ops.push({k,o});return tx},set(k,v,o){ops.push({k,v,o});return tx},delete(k,o){ops.push({k,o,remove:true});return tx},async execute(){
    for(const {k,o} of ops){const row=stores[o.entityName].get(k);if(!o.conditions.conditions.every(([f,p])=>p.missing?row?.[f]===undefined:row?.[f]===p.eq))throw Error('conflict');}
-   for(const {k,v,o} of ops)if(v!==undefined){stores[o.entityName].set(k,clone(v));writes++;}
+   for(const {k,v,o,remove} of ops){if(remove){stores[o.entityName].delete(k);writes++;}else if(v!==undefined){stores[o.entityName].set(k,clone(v));writes++;}}
   }};return tx;
  }};
  const route=(parts,...values)=>parts.reduce((s,p,i)=>s+p+(i<values.length?values[i]:''),'');
@@ -95,5 +95,31 @@ test('evaluation status: held before receipt; pending admin or nonadmin; active 
  await assert.rejects(h.getEvaluationStatus(request({unexpected:true})));
  await assert.rejects(h.getEvaluationStatus(request({},'')));
  await start(h);
- assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'active',canStart:false});
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'active',canStart:false,canClose:true});
+});
+
+test('authorized terminal cleanup deletes registered evaluation reviews only and denies reopening or stale commands',async()=>{
+ const m=setup();await m.capture();const h=m.handlers();await start(h);
+ await cmd(h,'ABC-1',{type:'addRequirement',title:'Automated tests pass',expectedRevision:0});
+ await cmd(h,'ABC-2',{type:'addRequirement',title:'Security checks pass',expectedRevision:0});
+ const close=()=>h.closeEvaluation(request({confirm:'CLOSE_AND_DELETE_EVALUATION'}));
+ const before=m.writes();m.permissions.admin=false;await assert.rejects(close());m.permissions.admin=true;
+ await assert.rejects(h.closeEvaluation(request({confirm:'no'})));assert.equal(m.writes(),before);
+ m.stores['scopeproof-review'].set('review:999',{legacy:true});
+ assert.deepEqual(await close(),{state:'closed',remaining:0});
+ assert.deepEqual([...m.stores['scopeproof-review'].keys()],['review:999']);
+ assert.deepEqual(await h.getEvaluationStatus(request({})),{state:'closed',canStart:false,canClose:false});
+ await assert.rejects(start(h));await assert.rejects(h.getReview(request({issueKey:'ABC-1'})));
+ await assert.rejects(cmd(h,'ABC-1',{type:'addRequirement',title:'Automated tests pass',expectedRevision:0}));
+ assert.deepEqual(await close(),{state:'closed',remaining:0});
+});
+test('cleanup holds on unexpected row identity without deleting it; writes stay frozen',async()=>{
+ const m=setup();await m.capture();const h=m.handlers();await start(h);
+ await cmd(h,'ABC-1',{type:'addRequirement',title:'Automated tests pass',expectedRevision:0});
+ const key=EVAL_PREFIX+'123';const row=m.stores['scopeproof-review'].get(key);
+ row.issueKey='OTHER-1';
+ await assert.rejects(h.closeEvaluation(request({confirm:'CLOSE_AND_DELETE_EVALUATION'})));
+ assert.ok(m.stores['scopeproof-review'].has(key));
+ assert.equal((await h.getEvaluationStatus(request({}))).state,'closing');
+ await assert.rejects(cmd(h,'ABC-2',{type:'addRequirement',title:'Security checks pass',expectedRevision:0}));
 });

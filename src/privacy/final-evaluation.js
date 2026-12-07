@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { APP_ID, BOOTSTRAP_KEY } from './fresh-installation.js';
 import { createCatalogStore } from './catalog-store.js';
+import { assertCatalogReview } from './catalog-candidate.js';
+import { assertMinimalWrapperSchema } from './minimal-schema.js';
 import { createCatalogResolverHandlers } from './catalog-resolver.js';
 
 export const EVAL_RECEIPT='final-evaluation:v1:installation';
@@ -36,15 +38,16 @@ function setup({kvs,Filter,FilterConditions},context,env){
   const payload={schema:1,kind:'final-evaluation-installation',...id};
   const noOld=async()=>{current();for(const key of OLD)if(await jobs().get(key)!=null)fail();current();};
   const receiptOK=row=>exact(row,['revision','token','payload'])&&row.revision==='0'&&uuid(row.token)&&equal(row.payload,payload);
-  const controlOK=row=>exact(row,['revision','token','payload'])&&/^(0|[1-9][0-9]*)$/.test(row.revision)&&typeof row.revision==='string'&&Number.isSafeInteger(Number(row.revision))&&uuid(row.token)&&exact(row.payload,['schema','kind','identity','phase','keys'])&&row.payload.schema===1&&row.payload.kind==='final-evaluation'&&equal(row.payload.identity,id)&&row.payload.phase==='open'&&Array.isArray(row.payload.keys)&&row.payload.keys.length<=20&&row.payload.keys.every(logical)&&equal(row.payload.keys,[...new Set(row.payload.keys)].sort())&&Number(row.revision)===row.payload.keys.length;
+  const controlOK=row=>exact(row,['revision','token','payload'])&&/^(0|[1-9][0-9]*)$/.test(row.revision)&&typeof row.revision==='string'&&Number.isSafeInteger(Number(row.revision))&&uuid(row.token)&&exact(row.payload,['schema','kind','identity','phase','keys'])&&row.payload.schema===1&&row.payload.kind==='final-evaluation'&&equal(row.payload.identity,id)&&['open','closing','closed'].includes(row.payload.phase)&&Array.isArray(row.payload.keys)&&row.payload.keys.length<=20&&row.payload.keys.every(logical)&&equal(row.payload.keys,[...new Set(row.payload.keys)].sort())&&(row.payload.phase==='open'?Number(row.revision)===row.payload.keys.length:row.payload.phase==='closing'?Number(row.revision)>row.payload.keys.length:row.payload.keys.length===0&&Number(row.revision)>0);
   const readReceipt=async()=>{await noOld();const row=await jobs().get(EVAL_RECEIPT);if(!receiptOK(row))fail();current();return row;};
-  const state=async()=>{const receipt=await readReceipt(),control=await jobs().get(EVAL_CONTROL);if(!controlOK(control))fail();current();return {receipt,control};};
+  const lifecycleState=async()=>{const receipt=await readReceipt(),control=await jobs().get(EVAL_CONTROL);if(!controlOK(control))fail();current();return {receipt,control};};
+  const state=async()=>{const s=await lifecycleState();if(s.control.payload.phase!=='open')fail();return s;};
   const fence=receipt=>{const tx=kvs.transact();for(const k of OLD)tx.check(k,{entityName:JOB,conditions:absent()});return tx.check(EVAL_RECEIPT,{entityName:JOB,conditions:condition(receipt)});};
   const unchanged=async s=>{const next=await state();if(!equal(s,next))fail();};
   const physical=k=>{if(!logical(k))fail();return EVAL_PREFIX+k.slice(7);};
   const collision=async k=>{const n=k.slice(7);for(const x of [k,'catalog-qa:review:'+n,'catalog-release:review:'+n,physical(k)])if(await kvs.get(x)!=null)fail();for(const x of [k,'catalog-qa:review:'+n,'catalog-release:review:'+n])if(await reviews().get(x)!=null)fail();};
   const lookup=async(s,k)=>{await collision(k);const row=await reviews().get(physical(k));if(s.control.payload.keys.includes(k)!==(row!=null))fail();return row;};
-  return {id,current,jobs,reviews,noOld,receiptOK,controlOK,readReceipt,state,fence,condition,absent,payload,unchanged,physical,collision,lookup};
+  return {id,current,jobs,reviews,noOld,receiptOK,controlOK,readReceipt,state,lifecycleState,fence,condition,absent,payload,unchanged,physical,collision,lookup};
 }
 // Called only by a trusted install-event handler. A receipt is not proof
 // of no restore or complete absence of historical data.
@@ -105,7 +108,9 @@ export function createFinalEvaluationHandlers(deps,context,env){
         await x.readReceipt();
         const control=await x.jobs().get(EVAL_CONTROL);
         if(control==null)return {state:'pending',canStart:await isAdmin()};
-        await x.state();return {state:'active',canStart:false};
+        const s=await x.lifecycleState();
+        const phase=s.control.payload.phase;
+        return {state:phase==='open'?'active':phase,canStart:false,canClose:phase!=='closed'&&await isAdmin()};
       }catch{return {state:'held',canStart:false};}
     },
     async startEvaluation(request){
@@ -126,6 +131,42 @@ export function createFinalEvaluationHandlers(deps,context,env){
       try{await x.fence(receipt).set(EVAL_CONTROL,control,{entityName:JOB,conditions:x.absent()}).execute();}catch{/* exact readback only */}
       if(!equal((await x.state()).control,control))fail();
       return {enabled:true};
+    },
+    // Explicit administrator action only. Terminal freeze precedes deletion;
+    // no old namespace, Jira issue, exported file, backup or unrelated data is deleted.
+    async closeEvaluation(request){
+      authenticated(request);
+      if(!exact(request.payload,['confirm'])||request.payload.confirm!=='CLOSE_AND_DELETE_EVALUATION'||!await isAdmin())fail();
+      let s=await x.lifecycleState();
+      if(s.control.payload.phase==='closed')return {state:'closed',remaining:0};
+      const advance=async(phase,keys,rows=[])=>{
+        const revision=Number(s.control.revision)+1;
+        if(!Number.isSafeInteger(revision)||!await isAdmin()||!equal(s,await x.lifecycleState()))fail();
+        const next={revision:String(revision),token:randomUUID(),payload:{...s.control.payload,phase,keys}};
+        if(!x.controlOK(next))fail();
+        const tx=x.fence(s.receipt).set(EVAL_CONTROL,next,{entityName:JOB,conditions:x.condition(s.control)});
+        for(const [k,row] of rows)tx.delete(x.physical(k),{entityName:REVIEW,conditions:x.condition(row)});
+        try{await tx.execute();}catch{/* Verify exact outcome, never retry automatically. */}
+        const observed=await x.lifecycleState();
+        if(!equal(observed.control,next)||!equal(observed.receipt,s.receipt))fail();
+        for(const [k] of rows)if(await x.reviews().get(x.physical(k))!=null)fail();
+        return observed;
+      };
+      if(s.control.payload.phase==='open')s=await advance('closing',s.control.payload.keys);
+      // One bounded batch per request: 5 checks + 1 control update + <=10 deletes.
+      // A later explicitly authorized invocation can continue an interrupted closure.
+      const batch=s.control.payload.keys.slice(0,10),rows=[];
+      for(const k of batch){
+        const row=await x.lookup(s,k);
+        try{
+          assertMinimalWrapperSchema(row);assertCatalogReview(row.review);
+          if(row.review.issueId!==k.slice(7)||row.projectId!==row.review.projectId||row.issueKey!==row.review.issueKey||row.revision!==String(row.review.revision)||!uuid(row.token))fail();
+        }catch{fail();}
+        rows.push([k,row]);
+      }
+      const remaining=s.control.payload.keys.slice(batch.length);
+      s=await advance(remaining.length?'closing':'closed',remaining,rows);
+      return {state:s.control.payload.phase,remaining:remaining.length};
     },
     async getReview(request){const result=await handlers.getReview(request);return {...result,catalogMode:'evaluation',catalogWritesEnabled:true};},
     async command(request){const result=await handlers.command(request);return {...result,catalogMode:'evaluation'};},

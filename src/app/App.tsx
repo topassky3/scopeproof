@@ -43,9 +43,11 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
 } = {}){
   // Explicit development-only harness opt-in; no production activation.
   const [hostedCatalog,setHostedCatalog]=useState(false);
-  const [evaluationState,setEvaluationState]=useState<'inactive'|'pending'|'active'|'held'>('inactive');
+  const [evaluationState,setEvaluationState]=useState<'inactive'|'pending'|'active'|'held'|'closing'|'closed'>('inactive');
   const [evaluationAdmin,setEvaluationAdmin]=useState(false);
   const [evaluationConsent,setEvaluationConsent]=useState(false);
+  const [evaluationCloseAllowed,setEvaluationCloseAllowed]=useState(false);
+  const [evaluationCloseConfirm,setEvaluationCloseConfirm]=useState(false);
   const [catalogWritesEnabled,setCatalogWritesEnabled]=useState(false);
   const catalog = preview ? catalogPreview === true : hostedCatalog;
   const [active,setActive]=useState<PageId>('Overview');
@@ -88,9 +90,9 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       if(project)setProjectKey(project);
       if(issue)setInputKey(issue);
       const status:any=await invoke('getEvaluationStatus',{});
-      if(!status||!['inactive','pending','active','held'].includes(status.state))throw new Error('Evaluation status unavailable. Reload before proceeding.');
-      setEvaluationState(status.state);setEvaluationAdmin(status.canStart===true);
-      if(status.state==='pending'||status.state==='held')return;
+      if(!status||!['inactive','pending','active','held','closing','closed'].includes(status.state))throw new Error('Evaluation status unavailable. Reload before proceeding.');
+      setEvaluationState(status.state);setEvaluationAdmin(status.canStart===true);setEvaluationCloseAllowed(status.canClose===true);
+      if(status.state!=='inactive'&&status.state!=='active')return;
       if(issue) { await fetchReview(issue); }
     }catch(e:any){setError(e?.message ?? 'Could not load Jira context');}
     finally {setInitializing(false);}})();
@@ -114,7 +116,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     return () => window.removeEventListener('storage', onStorage);
   }, [localUsername,catalog]);
   useEffect(()=>{ if(preview){setList(review?[{issueKey:review.issueKey,summary:review.summary,status:summary.status,covered:summary.covered,mandatory:summary.mandatory}]:[]);return;}
-    if(!projectKey||evaluationState==='pending'||evaluationState==='held'){setList([]);return;}
+    if(!projectKey||(evaluationState!=='inactive'&&evaluationState!=='active')){setList([]);return;}
     let cancelled=false;
     (async()=>{try{const {invoke}=await import('@forge/bridge');const rows:any=await invoke('listReviews',{projectKey});if(!cancelled)setList(rows??[]);}catch{if(!cancelled)setList([]);}})();
     return ()=>{cancelled=true;};
@@ -126,10 +128,21 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
     try{
       const {invoke}=await import('@forge/bridge');const response:any=await invoke('startEvaluation',{syntheticOnly:true});
       if(response?.enabled!==true)throw new Error('Evaluation activation could not be confirmed.');
-      setEvaluationState('active');setEvaluationConsent(false);
+      setEvaluationState('active');setEvaluationConsent(false);setEvaluationCloseAllowed(true);
       if(inputKey)await fetchReview(inputKey);
       else setNotice('Evaluation enabled. Open a synthetic Jira issue.');
     }catch(e:any){setError(e?.message??'Activation held. Contact the administrator.');}
+    finally{setBusy(false);}
+  }
+
+  async function closeEvaluation(){
+    if(preview||busy||!evaluationCloseAllowed||!evaluationCloseConfirm||!['active','closing'].includes(evaluationState))return;
+    setBusy(true);setError('');setNotice('');setReview(null);setList([]);setModal(null);setEvaluationState('closing');setEvaluationCloseConfirm(false);
+    try{
+      const {invoke}=await import('@forge/bridge');const response:any=await invoke('closeEvaluation',{confirm:'CLOSE_AND_DELETE_EVALUATION'});
+      if(!response||!['closing','closed'].includes(response.state))throw new Error('Closure could not be confirmed. Reload to verify.');
+      setEvaluationState(response.state);setNotice(response.state==='closed'?'Evaluation closed. Registered evaluation reviews removed from active app storage.':'Evaluation closed to writes. Confirm to continue cleanup.');
+    }catch(e:any){setEvaluationState('held');setError(e?.message??'Closure unconfirmed. Reload to verify before retrying.');}
     finally{setBusy(false);}
   }
 
@@ -229,10 +242,13 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       {!preview&&evaluationState==='pending'&&<div className="panel"><h2>Enable structured evaluation</h2><p>This evaluation stores issue and project references, structured review history and timestamps in Forge. It does not store named actors or allow free-text evidence. Use a synthetic test project; do not use personal or confidential data.</p>
         {evaluationAdmin?<><label className="check"><input type="checkbox" checked={evaluationConsent} onChange={e=>setEvaluationConsent(e.target.checked)}/>I administer this Jira site and will use synthetic test content only.</label><button className="primary" disabled={busy||!evaluationConsent} onClick={activateEvaluation}>Enable evaluation</button></>:<p>A Jira administrator must enable this evaluation first.</p>}
       </div>}
+      {!preview&&(evaluationState==='active'||evaluationState==='closing')&&evaluationCloseAllowed&&<div className="panel"><h2>End evaluation</h2><p>Irreversibly close this installation's structured evaluation and delete its registered review records. This does not delete Jira issues, legacy reviews, downloaded reports or platform backups. Do not proceed if a retention obligation or hold applies.</p><label className="check"><input type="checkbox" checked={evaluationCloseConfirm} onChange={e=>setEvaluationCloseConfirm(e.target.checked)}/>I am authorized to delete these evaluation records and no retention hold applies.</label><button disabled={busy||!evaluationCloseConfirm} onClick={closeEvaluation}>{evaluationState==='closing'?'Continue cleanup':'Close and delete evaluation'}</button></div>}
+      {!preview&&evaluationState==='closing'&&<div role="status" className="preview-banner">Evaluation is closed to new reviews. Cleanup is not yet confirmed complete.</div>}
+      {!preview&&evaluationState==='closed'&&<div role="status" className="preview-banner">Evaluation closed. Registered review records removed from active app storage. Reopening is not supported.</div>}
       {!preview&&evaluationState==='held'&&<div className="panel" role="alert"><h2>Evaluation not available</h2><p>Installation or stored-state verification is incomplete. Reload after installation finishes or contact support. No review writes are enabled.</p></div>}
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
-      {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing || evaluationState==='pending' || evaluationState==='held'}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
+      {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing || (evaluationState!=='inactive' && evaluationState!=='active')}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
       {sessionReviews ? <LocalReviewsPage csrfToken={csrfToken!}/> : read && !read.ok ? <div className="panel" role="alert"><h2>Inspection required</h2><p>This review contains inconsistent records. Coverage, decisions and exports are unavailable. Open another review or contact an administrator.</p></div> : !review ? <div className="empty"><Inbox size={40}/><h2>Open a Jira issue to begin</h2><p>Use an issue you can access in this Jira project.</p></div> : <>
         {active === 'Overview' && <OverviewPage review={review} summary={summary} list={list} onNavigate={setActive} onSelectIssue={fetchReview}
           onNewReview={() => { issueInputRef.current?.focus(); issueInputRef.current?.select(); }}

@@ -71,7 +71,7 @@ export function SettingsPage({ preview, catalog = false, evaluation = false }: {
       ]}/>
       <p>Exports reflect the loaded review. Minimized JSON uses report-local references and omits recorded identities, free text and evidence URLs; it is not anonymous. PDF includes the issue key and dates, omits structured actor identifiers and evidence URLs, but free text may contain sensitive information.</p>
       <p className="muted">Share exports only with authorized recipients.</p>
-      <p className="muted">Automatic retention and deletion are not implemented. Downloaded copies remain under the recipient's control.</p>
+      <p className="muted">{evaluation?'An administrator can permanently end this evaluation and request deletion of registered evaluation reviews. No automatic retention schedule is implemented. Legacy records and platform backups are not covered.':'Automatic retention and deletion are not implemented.'} Downloaded copies remain under the recipient's control.</p>
       {!preview && <p className="muted">The selected issue is not saved in browser storage. After reload, open a review again in the project view. Historical profile names may be resolved as the acting Jira user and held in memory.</p>}
     </Panel>
     <Panel title="Current limitations">

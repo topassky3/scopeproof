@@ -38,7 +38,7 @@ const catalogQaSelected = process.env.SCOPEPROOF_CATALOG_QA_MODE !== undefined |
 const evaluationSelected=finalEvaluationSelected(process.env);
 if (!evaluationSelected) resolver.define('getEvaluationStatus',async()=>({state:'inactive',canStart:false}));
 if (evaluationSelected) {
-  for(const name of ['getEvaluationStatus','startEvaluation','getReview','command','listReviews']){
+  for(const name of ['getEvaluationStatus','startEvaluation','closeEvaluation','getReview','command','listReviews']){
     resolver.define(name,async request=>{
       const handlers=createFinalEvaluationHandlers({api,route,kvs,Filter,FilterConditions},getAppContext(),process.env);
       return handlers[name](request);
