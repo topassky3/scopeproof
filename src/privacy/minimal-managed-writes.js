@@ -9,6 +9,9 @@ import { CONTROL_KEY } from './managed-writes.js';
 import { MINIMAL } from './actor-mode.js';
 import { inspectMinimalAdmission, MINIMAL_ADMISSION_LIMITS } from './minimal-admission.js';
 import { assertPlainMinimalJson } from './minimal-persistent-schema.js';
+import { BOOTSTRAP_KEY } from './fresh-installation.js';
+import { d35ControlMatches,d35ReceiptMatches } from './d35-lifecycle.js';
+import { KNOWN_NAMESPACE_KEYS } from './namespace-observation.js';
 
 const JOB='scopeproof-privacy-job', REVIEW='scopeproof-review';
 export const OFFLINE_MINIMAL_SCHEMA='minimal-v1-offline';
@@ -42,12 +45,35 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    fail('MINIMAL_TX_OFFLINE_REQUIRED');
  if(validateCandidate!==undefined&&typeof validateCandidate!=='function')fail('MINIMAL_TX_POLICY');
  const binding=Object.freeze({installation:scope.installation,projectId:scope.projectId,projectKey:scope.projectKey});
+ return createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate},binding);
+}
+
+// Shared transaction engine. Staging is a separate, still-unwired candidate
+// with a pinned install receipt and explicit immutable target.
+function createMinimalIO({kvs,Filter,FilterConditions,authorize,validateCandidate},binding,staging=false){
  const eq=FilterConditions?.equalTo??FilterConditions?.equalsTo, missing=FilterConditions?.notExists;
  if(typeof eq!=='function'||typeof missing!=='function'||typeof Filter!=='function'||
     typeof kvs?.entity!=='function'||typeof kvs?.get!=='function'||typeof kvs?.transact!=='function')
    fail('MINIMAL_TX_SDK');
  const condition=(rev,token)=>new Filter().and('revision',eq.call(FilterConditions,rev)).and('token',eq.call(FilterConditions,token));
  const control=()=>kvs.entity(JOB), reviews=()=>kvs.entity(REVIEW);
+ const otherJobs=KNOWN_NAMESPACE_KEYS.filter(([s,k])=>s==='job'&&k!==BOOTSTRAP_KEY&&k!==CONTROL_KEY).map(([,k])=>k);
+ let pinnedReceipt;
+ const target=k=>!staging||binding.issues.some(i=>k==='review:'+i.id);
+ async function receipt(){
+   if(!staging)return;
+   const row=await safeRead(()=>control().get(BOOTSTRAP_KEY));
+   if(!d35ReceiptMatches(row,binding)||pinnedReceipt&&!sameRecordValue(row,pinnedReceipt))fail('MINIMAL_TX_RECEIPT_CONFLICT');
+   if(!pinnedReceipt)pinnedReceipt=structuredClone(row);
+   for(const k of otherJobs)if(!absent(await safeRead(()=>control().get(k))))fail('MINIMAL_TX_CONTROL_INVALID');
+ }
+ function fence(tx){
+   if(!staging)return tx;
+   if(!pinnedReceipt)fail('MINIMAL_TX_RECEIPT_CONFLICT');
+   tx=tx.check(BOOTSTRAP_KEY,{entityName:JOB,conditions:condition(pinnedReceipt.revision,pinnedReceipt.token)});
+   for(const k of otherJobs)tx=tx.check(k,{entityName:JOB,conditions:new Filter().and('revision',missing.call(FilterConditions))});
+   return tx;
+ }
  async function gate(stage){
    let allowed=false;
    try{allowed=await authorize(stage,binding)===true;}catch{/* do not disclose errors */}
@@ -57,7 +83,13 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    try{return await read();}catch{fail('MINIMAL_TX_READ_FAILED');}
  }
  async function readControl(){
+   await receipt();
    const row=await safeRead(()=>control().get(CONTROL_KEY));
+   if(staging){
+     if(!d35ControlMatches(row,binding))fail('MINIMAL_TX_CONTROL_INVALID');
+     if(row.payload.phase!=='open')fail('MINIMAL_TX_MAINTENANCE');
+     return row;
+   }
    try{
      assertPlainMinimalJson(row,1024);
      if(!exact(row,['revision','token','payload'])||!revision(row.revision)||!uuid(row.token)||
@@ -71,13 +103,14 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    return row;
  }
  async function noLegacy(key){
-   if(!keyOK(key))fail('MINIMAL_TX_KEY');
+   if(!keyOK(key)||!target(key))fail('MINIMAL_TX_KEY');
    if(!absent(await safeRead(()=>kvs.get(key))))fail('MINIMAL_TX_LEGACY_PRESENT');
  }
  function validate(key,value,count){
    inspectMinimalAdmission({key,value,reviewCount:count});
    if(value.review.projectId!==binding.projectId||value.review.projectKey!==binding.projectKey)
      fail('MINIMAL_TX_SCOPE');
+   if(!target(key)||staging&&!binding.issues.some(i=>i.id===value.review.issueId&&i.key===value.review.issueKey))fail('MINIMAL_TX_SCOPE');
    if(validateCandidate!==undefined&&validateCandidate({key,value:structuredClone(value),reviewCount:count})!==true)fail('MINIMAL_TX_POLICY');
  }
  async function readMember(key,registry){
@@ -97,7 +130,14 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
    return {revision:String(Number(old.revision)+1),token:randomUUID(),
      payload:{...old.payload,keys:[...old.payload.keys,key].sort()}};
  }
- const commit=async tx=>{try{await tx.execute();}catch{fail('MINIMAL_TX_OUTCOME_UNKNOWN');}};
+ const commit=async tx=>{try{await fence(tx).execute();}catch{fail('MINIMAL_TX_OUTCOME_UNKNOWN');}};
+ async function afterCommit(key,candidate){
+   if(!staging)return;
+   await gate('read');
+   const registry=await readControl();
+   if(!sameRecordValue(await readMember(key,registry),candidate)||!sameRecordValue(await readControl(),registry))fail('MINIMAL_TX_OUTCOME_UNKNOWN');
+   await gate('read-result');
+ }
  return Object.freeze({
    async get(key){
      await gate('read');
@@ -107,7 +147,7 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
      return value;
    },
    async legacyGet(key){
-     await gate('read');await noLegacy(key);return undefined;
+     await gate('read');if(staging)await readControl();await noLegacy(key);return undefined;
    },
    // Internal synthetic project listing. Authorization callbacks must be
    // server-owned, not supplied by a browser. A null issue means denied/not found;
@@ -160,9 +200,11 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
      validate(key,candidate,registry.payload.keys.length+1);
      const updated=nextControl(registry,key);
      await gate('commit');await noLegacy(key);
+     if(staging){await receipt();await gate('commit-confirmed');}
      await commit(kvs.transact()
        .set(CONTROL_KEY,updated,{entityName:JOB,conditions:condition(registry.revision,registry.token)})
        .set(key,candidate,{entityName:REVIEW,conditions:new Filter().and('revision',missing.call(FilterConditions))}));
+     await afterCommit(key,candidate);
    },
    async replaceIfRevision(key,rev,value,oldToken){
      const candidate=detach(key,value,1);
@@ -174,9 +216,11 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
      validate(key,candidate,registry.payload.keys.length);
      assertAppendOnly(old,candidate);
      await gate('commit');await noLegacy(key);
+     if(staging){await receipt();await gate('commit-confirmed');}
      await commit(kvs.transact()
        .check(CONTROL_KEY,{entityName:JOB,conditions:condition(registry.revision,registry.token)})
        .set(key,candidate,{entityName:REVIEW,conditions:condition(rev,oldToken)}));
+     await afterCommit(key,candidate);
    }
  });
 }
@@ -185,7 +229,19 @@ export function createOfflineMinimalIO({kvs,Filter,FilterConditions,scope,author
 // remain upstream (createAuthorizedCommand). No live resolver uses this factory.
 // Only injected, server-owned synthetic listing callbacks are accepted.
 export function createOfflineMinimalReviewStore(deps){
- const io=createOfflineMinimalIO(deps),projectId=deps.scope.projectId,projectKey=deps.scope.projectKey;
+ return wrapStore(createOfflineMinimalIO(deps),deps);
+}
+
+// Internal staging candidate only. Caller must obtain E1 admission and Jira
+// authorization; no production handler imports this seam. No initializer.
+export function createStagingMinimalReviewStore(deps){
+ if(deps?.candidateOnly!==true||typeof deps.authorize!=='function'||typeof deps.validateCandidate!=='function')fail('MINIMAL_TX_STAGING_HELD');
+ assertPlainMinimalJson(deps.scope,2048);
+ const binding=structuredClone(deps.scope);
+ return wrapStore(createMinimalIO(deps,binding,true),{...deps,scope:binding});
+}
+function wrapStore(io,deps){
+ const projectId=deps.scope.projectId,projectKey=deps.scope.projectKey;
  const store=createReviewStore(io,{actorMode:MINIMAL});
  function issueForUse(issue){
    if(!id(String(issue?.id))||String(issue?.projectId)!==projectId||issue.projectKey!==projectKey||

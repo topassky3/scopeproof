@@ -14,7 +14,7 @@ const absent=x=>x===undefined||x===null;
 const exact=(o,ks)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===ks.length&&ks.every(k=>Object.hasOwn(o,k));
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
 const rev=x=>typeof x==='string'&&/^(0|[1-9][0-9]*)$/.test(x)&&Number.isSafeInteger(Number(x));
-const immutable=a=>({appId:a.appId,environmentId:a.environmentId,installationId:a.installationId,projectId:a.projectId,projectKey:a.projectKey,issues:a.issues.map(i=>({...i})),commit:a.commit,buildDigest:a.buildDigest});
+export const d35ImmutableBinding=a=>({appId:a.appId,environmentId:a.environmentId,installationId:a.installationId,projectId:a.projectId,projectKey:a.projectKey,issues:a.issues.map(i=>({...i})),commit:a.commit,buildDigest:a.buildDigest});
 const receiptPayload=b=>({schema:1,kind:'d35-install-event',binding:b});
 const wrap=(revision,payload)=>({revision,token:randomUUID(),payload});
 const output=(status,phase,registered=0)=>({status,phase,registered,writesEnabled:false,releaseReady:false,reportEligible:false,rightsComplete:false,completeInstallation:false});
@@ -31,7 +31,7 @@ export function d35ControlMatches(row,b){
    (row.payload.phase==='frozen'||Number(row.revision)>0);
  }catch{return false;}
 }
-function receiptMatches(row,b){
+export function d35ReceiptMatches(row,b){
  try{assertPlainMinimalJson(row,2048);return exact(row,['revision','token','payload'])&&row.revision==='0'&&uuid(row.token)&&equal(row.payload,receiptPayload(b));}catch{return false;}
 }
 export async function runD35Lifecycle(deps,{context,env,operation,event,verifyDeployment,verifyFresh}={}){
@@ -44,7 +44,7 @@ export async function runD35Lifecycle(deps,{context,env,operation,event,verifyDe
    if(context.appVersion!==a.version||context.environmentAri.toString()!=='ari:cloud:ecosystem::environment/'+APP_ID+'/'+a.environmentId)fail();
    return a;
   };
-  const first=await admission(),b=immutable(first);
+  const first=await admission(),b=d35ImmutableBinding(first);
   const gate=async()=>{if(!equal(first,await admission()))fail();};
   const fresh=async()=>{await gate();if(typeof verifyFresh!=='function'||await verifyFresh(structuredClone(b),operation)!==true)fail();await gate();};
   if(operation==='capture'&&(event?.id!==b.installationId||event?.app?.id!==APP_ID||(event.environment!==undefined&&event.environment?.id!==b.environmentId)))return blocked();
@@ -80,7 +80,7 @@ export async function runD35Lifecycle(deps,{context,env,operation,event,verifyDe
    if(!absent(await readJob(CONTROL_KEY)))return blocked();
    const existing=await readJob(BOOTSTRAP_KEY);
    if(!absent(existing)){
-    if(!receiptMatches(existing,b))return blocked();
+    if(!d35ReceiptMatches(existing,b))return blocked();
     await preflight(existing,undefined);return output('captured','receipt-only');
    }
    await preflight(undefined,undefined);
@@ -105,7 +105,7 @@ export async function runD35Lifecycle(deps,{context,env,operation,event,verifyDe
    await gate();return output('closed','closed',next.payload.keys.length);
   }
   const receipt=await readJob(BOOTSTRAP_KEY);
-  if(!receiptMatches(receipt,b))return blocked();
+  if(!d35ReceiptMatches(receipt,b))return blocked();
   if(operation==='prepare'){
    if(!absent(control))return blocked();
    await preflight(receipt,undefined);
