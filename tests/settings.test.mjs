@@ -79,8 +79,8 @@ test('Settings documents manifest scopes and acting-user edit checks without cla
 
 test('Settings stays read-only, distinguishes preview from Forge and describes both export formats', () => {
   assert.match(app,/active === 'Settings' && <SettingsPage preview=\{preview\}/);
-  assert.match(page,/preview \? 'Local preview' : 'Forge CES \+ legacy KVS \+ Jira'/);
-  assert.match(page,/preview \? 'Browser local storage' : 'Forge CES \(legacy KVS read-only\)'/);
+  assert.match(page,/preview \? 'Local preview' : evaluation \? 'Isolated Forge CES \+ Jira references' : 'Forge CES \+ legacy KVS \+ Jira'/);
+  assert.match(page,/preview \? 'Browser local storage' : evaluation \? 'Forge CES \(isolated evaluation namespace\)' : 'Forge CES \(legacy KVS read-only\)'/);
   assert.match(page,/Jira permission checks are not active in this preview/);
   assert.match(page,/Read-only/);
   assert.doesNotMatch(page,/<(?:button|input|select|textarea|form)\b|\bonClick\s*=|\b(?:localStorage|sessionStorage)\./);

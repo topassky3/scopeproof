@@ -68,7 +68,7 @@ test('Boundary wiring: App gates raw review before render helpers and keeps Djan
   assert.match(app,/const review = read\?\.ok \? rawReview : null/);
   assert.match(app,/readReviewForUse\(rawReview\)/);
   assert.doesNotMatch(app,/\bsummarize\(/);
-  assert.match(app,/useActorNames\(review, !preview\)/);
+  assert.match(app,/useActorNames\(review, !preview && !catalog\)/);
   assert.match(app,/sessionReviews \? <LocalReviewsPage csrfToken=\{csrfToken!\}\/> : read && !read.ok/);
   assert.match(app,/modal&&review&&<div/);
   assert.match(app,/readReviewForUse\(stored\).ok/);

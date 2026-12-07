@@ -46,7 +46,7 @@ test('Display labels are shared between History and Evidence; original audit ids
   const history = readFileSync(new URL('../src/features/history/HistoryPage.tsx', import.meta.url),'utf8');
   const evidence = readFileSync(new URL('../src/features/evidence/EvidencePage.tsx', import.meta.url),'utf8');
   const manifest = readFileSync(new URL('../manifest.yml', import.meta.url),'utf8');
-  assert.match(app,/useActorNames\(review, !preview\)/);
+  assert.match(app,/useActorNames\(review, !preview && !catalog\)/);
   assert.match(app,/HistoryPage review=\{review\} actorNames=\{actorNames\}/);
   assert.match(evidence,/actorLabel\(selected\.actor, actorNames\)/);
   assert.match(history,/actorLabel\(event\.actor, actorNames\)/);
