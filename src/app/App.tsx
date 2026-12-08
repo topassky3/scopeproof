@@ -52,6 +52,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   const sessionReviews = !catalog && Boolean(localUsername && csrfToken) && active === 'Reviews';
   const issueInputRef = useRef<HTMLInputElement>(null);
   const loadingReviewRef = useRef(false);
+  const qaEpoch=useRef(0);
   const [initializing,setInitializing] = useState(!preview);
   const [issueKey,setIssueKey]=useState(preview?'ACO-142':'');
   const [inputKey,setInputKey]=useState(preview?'ACO-142':'');
@@ -110,13 +111,15 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   }, [localUsername,catalog]);
   useEffect(()=>{ if(preview){setList(review?[{issueKey:review.issueKey,summary:review.summary,status:summary.status,covered:summary.covered,mandatory:summary.mandatory}]:[]);return;}
     if(!projectKey)return;
-    (async()=>{try{const {invoke}=await import('@forge/bridge');const rows:any=await invoke('listReviews',{projectKey});setList(rows??[]);}catch{/* Browsing an inaccessible project yields no rows. */}})();
+    const epoch=qaEpoch.current;
+    (async()=>{try{const {invoke}=await import('@forge/bridge');const rows:any=await invoke('listReviews',{projectKey});if(epoch===qaEpoch.current)setList(rows??[]);}catch{/* Browsing an inaccessible project yields no rows. */}})();
   },[projectKey,review]);
 
   async function fetchReview(key:string){
     const clean=key.trim().toUpperCase(); if(!clean){setError('Enter a Jira issue key first.');return;}
     if(loadingReviewRef.current) return;
     loadingReviewRef.current = true;
+    const epoch=qaEpoch.current;
     setError('');setNotice('');setModal(null);setBusy(true);
     try{ if(preview){
         if(catalog && clean!=='ACO-142') throw new Error('Catalog preview supports only the synthetic issue ACO-142.');
@@ -128,6 +131,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         const {invoke}=await import('@forge/bridge');
         // Always load through the acting-user Jira resolver.
         const data:any=await invoke('getReview',{issueKey:clean});
+        if(epoch!==qaEpoch.current)return;
         const loaded=data?.review;
         if(!loaded || typeof loaded.issueKey !== 'string') throw new Error('Invalid review response');
         const catalogResponse=data?.catalogMode==='staging-qa';
@@ -138,6 +142,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       }
       setNotice('Review loaded.');
     }catch(e:any){
+      if(epoch!==qaEpoch.current)return;
       // A failed lookup must not leave an old review available for decisions or exports.
       setReview(null);
       setError(e?.message??'Issue not accessible');
@@ -145,6 +150,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
   }
   async function change(type:string,props:Record<string,any>={}){
     if(!review)return false;
+    const epoch=qaEpoch.current;
     if(!preview&&hostedCatalog&&!catalogWritesEnabled){setError('CATALOG_QA_WRITES_CLOSED');return false;}
     if (!readReviewForUse(review).ok) {setError('REVIEW_INSPECTION_REQUIRED');return false;}
     if ((type === 'approve' || type === 'reject') && buildReviewIntelligence(review).kind === 'unavailable') {
@@ -163,11 +169,11 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         if(catalog) updated=applyCatalogCommand(review,command);
         else updated=applyCommand(review,command,'local-preview');
       }
-      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});updated=response.review;if(d35Mode!==(response?.d35Mode==='staging-minimized')){setReview(null);throw new Error('REVIEW_INSPECTION_REQUIRED');}if(hostedCatalog&&(response.catalogMode!=='staging-qa'||!catalogValid(updated,false)))throw new Error('REVIEW_INSPECTION_REQUIRED');}
+      else {const {invoke}=await import('@forge/bridge');const response:any=await invoke('command',{issueKey:review.issueKey,command});if(epoch!==qaEpoch.current)return false;updated=response.review;if(d35Mode!==(response?.d35Mode==='staging-minimized')){setReview(null);throw new Error('REVIEW_INSPECTION_REQUIRED');}if(hostedCatalog&&(response.catalogMode!=='staging-qa'||!catalogValid(updated,false)))throw new Error('REVIEW_INSPECTION_REQUIRED');}
       setReview(updated);
       if (!readReviewForUse(updated).ok) throw new Error('REVIEW_INSPECTION_REQUIRED');
       setNotice('Saved successfully.');return true;
-    }catch(e:any){if(d35Mode){setReview(null);setList([]);}setError(e?.message??'Unable to save. Please reload.');return false;}
+    }catch(e:any){if(epoch!==qaEpoch.current)return false;if(d35Mode){setReview(null);setList([]);}setError(e?.message??'Unable to save. Please reload.');return false;}
     finally{setBusy(false);}
   }
   function open(mode:'requirement'|'version'|'evidence'|'reject',id=''){
@@ -210,7 +216,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
       {error&&<div role="alert" className="error"><AlertTriangle size={17}/>{error}<button onClick={()=>setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
       {notice&&<div role="status" className="notice"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
       {!sessionReviews && <div className="lookup"><label htmlFor="issue-input">Jira issue</label><input id="issue-input" ref={issueInputRef} disabled={initializing} value={inputKey} onChange={e=>setInputKey(e.target.value.toUpperCase())} placeholder="e.g. ACO-142"/><button onClick={()=>fetchReview(inputKey)} disabled={busy || initializing}>Open review <ArrowRight size={16}/></button>{review&&<span className="lookup-current">{review.issueKey} · {review.summary}</span>}</div>}
-      {!preview&&nativeQaAdminBuild&&!localUsername&&!csrfToken&&active==='Settings'&&<NativeQaAdmin onInvalidate={()=>{setReview(null);setList([]);setModal(null);}}/>}
+      {!preview&&nativeQaAdminBuild&&!localUsername&&!csrfToken&&active==='Settings'&&<NativeQaAdmin onInvalidate={()=>{qaEpoch.current++;setReview(null);setList([]);setModal(null);}}/>}
       {sessionReviews ? <LocalReviewsPage csrfToken={csrfToken!}/> : read && !read.ok ? <div className="panel" role="alert"><h2>Inspection required</h2><p>This review contains inconsistent records. Coverage, decisions and exports are unavailable. Open another review or contact an administrator.</p></div> : !review ? <div className="empty"><Inbox size={40}/><h2>Open a Jira issue to begin</h2><p>Use an issue you can access in this Jira project.</p></div> : <>
         {active === 'Overview' && <OverviewPage review={review} summary={summary} list={list} onNavigate={setActive} onSelectIssue={fetchReview}
           onNewReview={() => { issueInputRef.current?.focus(); issueInputRef.current?.select(); }}

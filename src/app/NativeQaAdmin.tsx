@@ -9,16 +9,17 @@ export function NativeQaAdmin({onInvalidate}:{onInvalidate:()=>void}){
  async function run(readOnly:boolean){
   if(pending.current)return;
   pending.current=true;setBusy(true);setNotice('');
+  let mutating=false;
   try{
    const q=readOnly?{action:'status'}:parseNativeQaAdminPayload(raw);
    if(!readOnly&&q.action!=='close'&&status?.phase!==({prepare:'captured',open:'frozen'} as any)[q.action])throw Error('READ_STATUS_FIRST');
-   if(!readOnly){setRaw('');setStatus(null);onInvalidate();}
+   if(!readOnly){mutating=true;setRaw('');setStatus(null);onInvalidate();}
    const {invoke}=await import('@forge/bridge');
    const r=await nativeQaAdmin(invoke,q);
    if(readOnly){setStatus(r);setNotice('Server status received. Verify privately against the independent release dossier.');}
    else setNotice('Server confirmed '+r.phase+'. Read status before any further operation.');
   }catch{setRaw('');setStatus(null);setNotice('Held or outcome unknown. Read status and reconcile privately; do not retry blindly.');}
-  finally{pending.current=false;setBusy(false);}
+  finally{if(mutating)onInvalidate();pending.current=false;setBusy(false);}
  }
  return <section className="panel" aria-label="Isolated QA administration">
   <h2>Isolated QA administration</h2>

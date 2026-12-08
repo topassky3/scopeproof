@@ -631,6 +631,7 @@ test('D35 R5B: unoptimized baseline and hosted provider unchanged',()=>{
 
 import {createD35PreparedQaProvider,createD35PreparedQaDispatch,QA_SETTING_KEYS} from '../src/privacy/d35-native-qa-provider.js';
 import {nativeQaAdmin,parseNativeQaAdminPayload} from '../src/app/native-qa-admin-client.mjs';
+import {createCompetitionQaEntrypoints} from '../src/privacy/competition-qa-core.js';
 function r6(f,observedVersion='1.2.3',qa){
  const keys=qa?.keys??['release','ordinary','close'].map(()=>generateKeyPairSync('ed25519')),now=1000000;
  const environmentId=qa?.environmentId??E,cloudId=qa?.cloudId??SITE;
@@ -644,7 +645,10 @@ function r6(f,observedVersion='1.2.3',qa){
  const settings=qa?.prepared?(qa.settings??{D35_QA_CONFIG:JSON.stringify(config),D35_QA_RELEASE_PUBLIC:provider.releasePublicKey,D35_QA_ORDINARY_PUBLIC:provider.ordinaryPublicKey,D35_QA_CLOSE_PUBLIC:provider.closePublicKey,
   D35_QA_CAPTURE_A:JSON.stringify(seal({...permit,cloudId:config.sites[0]},0,'scopeproof-native-capture-v2')),
   D35_QA_CAPTURE_B:JSON.stringify(seal({...permit,cloudId:config.sites[1],nonce:randomUUID()},0,'scopeproof-native-capture-v2'))}):null;
- const dispatch=qa?.prepared?createD35PreparedQaDispatch({isolated:true,readSettings:()=>structuredClone(settings),clock:()=>now}):createD35HostedDispatch(async()=>({native:provider}));
+ const dispatch=qa?.competition?async(deps,args)=>{
+  const q=createCompetitionQaEntrypoints({deps,getContext:args.getContext,getEnv:()=>({...env,...settings}),clock:()=>now});
+  return args.entry==='installation'?q.installation(args.event):q.resolve(args.operation,args.request);
+ }:qa?.prepared?createD35PreparedQaDispatch({isolated:true,readSettings:()=>structuredClone(settings),clock:()=>now}):createD35HostedDispatch(async()=>({native:provider}));
  const capture=(mutate=()=>{})=>{const r=f.request('capture',{version:observedVersion});site(r.context);r.event.app.version=r.context.appVersion;r.event.environment.id=environmentId;mutate(r);return dispatch(f.deps,{entry:'installation',event:r.event,getContext:()=>r.context,getEnv:()=>env});};
  const call=(operation,payload,admin=true,actor=A)=>{
   const j=jiraFixture(f,operation,payload);j.r.request.context.accountId=actor;j.r.context.appVersion=observedVersion;site(j.r.context);
@@ -950,4 +954,33 @@ test('D35 R65B2: admin client validates explicit result, sanitizes errors and ne
  await assert.rejects(nativeQaAdmin(async()=>({phase:'frozen',releaseReady:true,rightsComplete:false}),q),/NATIVE_QA_ADMIN_HELD/);
  await assert.rejects(nativeQaAdmin((op,p)=>h.call(op,p,false).run(),q),/NATIVE_QA_ADMIN_HELD/);assert.equal(f.tx(),1);
  assert.equal((await nativeQaAdmin((op,p)=>h.call(op,p).run(),q)).phase,'frozen');
+});
+
+test('D35 R65G: candidate-bound composition performs genuine-shaped capture and signed review lifecycle in two mocked sites',async()=>{
+ const a=fixture(),b=fixture(other),opts={...preparedOpts,competition:true},x=r6(a,'1.2.3',opts),y=r6(b,'1.2.3',{...opts,cloudId:QA_SITE_B,keys:x.keys,settings:x.settings});
+ for(const h of [x,y]){await h.capture();assert.equal((await h.admin('prepare')).phase,'frozen');assert.equal((await h.admin('open')).phase,'open');}
+ assert.equal((await x.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run()).review.revision,1);
+ assert.equal((await x.call('getReview',{issueKey:'QA-1'}).run()).review.revision,1);
+ assert.equal(b.maps[V].size,0);
+ assert.equal((await x.admin('close')).phase,'closed');
+ await assert.rejects(x.call('getReview',{issueKey:'QA-1'}).run(),r6Held);
+});
+test('D35 R65G: candidate has no historical cold-start fallback and no reporting success',async()=>{
+ let touches=0;const forbidden=()=>{touches++;throw Error('PLATFORM');};
+ for(const env of [{},{[NATIVE_SELECTOR]:'isolated-v1'},{[NATIVE_SELECTOR]:'isolated-qa-v1',SCOPEPROOF_PRIVACY_WRITE_MODE:'managed'}]){
+  const q=createCompetitionQaEntrypoints({deps:{kvs:{entity:forbidden}},getEnv:()=>env,getContext:forbidden});
+  for(const op of ['getReview','command','listReviews','nativeAdmin','evaluationAdmission'])await assert.rejects(q.resolve(op,{}),r6Held);
+  await assert.rejects(q.installation({}),r6Held);assert.deepEqual(await q.scheduled(),{statusCode:500});
+ }assert.equal(touches,0);
+});
+test('D35 R65G: candidate env settings removal fails closed and denies unexpected configuration',async()=>{
+ const f=fixture(),h=r6(f,'1.2.3',{...preparedOpts,competition:true});
+ await h.capture();await h.admin('prepare');await h.admin('open');const n=f.tx();
+ const saved=h.settings.D35_QA_CONFIG;
+ delete h.settings.D35_QA_CONFIG;await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ h.settings.D35_QA_CONFIG=saved;h.settings.D35_QA_UNKNOWN='x';
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ delete h.settings.D35_QA_UNKNOWN;delete h.env[NATIVE_SELECTOR];
+ await assert.rejects(h.call('command',{issueKey:'QA-1',command:{...add,expectedRevision:0}}).run(),r6Held);
+ assert.equal(f.tx(),n);assert.equal(f.maps[V].size,0);
 });
