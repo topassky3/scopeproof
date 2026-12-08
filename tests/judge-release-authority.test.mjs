@@ -102,6 +102,7 @@ test('R65I2: composed signed provider captures unknown installation, displays ex
  assert.deepEqual(await invoke('getEvaluationStatus',{}),{state:'pending',canStart:true,policyDigest:s.policyDigest,policyNotice:s.policyNotice});
  await assert.rejects(invoke('startEvaluation',{syntheticOnly:true,policyDigest:'0'.repeat(64)}));
  await invoke('startEvaluation',{syntheticOnly:true,policyDigest:s.policyDigest});
+ assert.deepEqual(await invoke('getEvaluationStatus',{}),{state:'active',canStart:false,canClose:true,policyDigest:s.policyDigest,policyNotice:s.policyNotice});
  await invoke('command',{issueKey:'ABC-1',command:{type:'addRequirement',title:'Automated tests pass',mandatory:true,expectedRevision:0}});
  const saved=await invoke('getReview',{issueKey:'ABC-1'});assert.equal(saved.review.revision,1);
  assert.equal(JSON.stringify([...m.stores[JOB]]).includes('licensed-test-actor'),false);
