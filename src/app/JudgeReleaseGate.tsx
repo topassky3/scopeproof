@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import {App} from './App';
 
-type Status={state:'held'|'pending'|'active'|'closed';canStart:boolean;canClose:boolean;policyDigest?:string};
+type Status={state:'held'|'pending'|'active'|'closed';canStart:boolean;canClose:boolean;policyDigest?:string;policyNotice?:string};
 const held:Status={state:'held',canStart:false,canClose:false};
 function status(value:any):Status{
- if(value?.state==='pending'&&typeof value.canStart==='boolean'&&typeof value.policyDigest==='string'&&/^[a-f0-9]{64}$/.test(value.policyDigest))
-  return {state:'pending',canStart:value.canStart,canClose:false,policyDigest:value.policyDigest};
+ if(value?.state==='pending'&&typeof value.canStart==='boolean'&&typeof value.policyDigest==='string'&&/^[a-f0-9]{64}$/.test(value.policyDigest)&&typeof value.policyNotice==='string'&&value.policyNotice.length>=80&&value.policyNotice.length<=4000)
+  return {state:'pending',canStart:value.canStart,canClose:false,policyDigest:value.policyDigest,policyNotice:value.policyNotice};
  if(value?.state==='active'&&value.canStart===false&&typeof value.canClose==='boolean')return {state:'active',canStart:false,canClose:value.canClose};
  if(value?.state==='closed'&&value.canStart===false&&value.canClose===false)return {state:'closed',canStart:false,canClose:false};
  return held;
@@ -41,8 +41,9 @@ export function JudgeReleaseGate(){
    <button type="button" disabled={busy} onClick={()=>void read()}>Read installation status</button>
    {current.state==='pending'&&current.canStart&&<>
     <p>Use a synthetic Jira issue and structured catalog entries only. No personal or confidential content. Records are persistent; closing does not delete them. This is not an anonymity guarantee.</p>
+    <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{current.policyNotice}</p>
     <p>Policy reference: <code style={{overflowWrap:'anywhere'}}>{current.policyDigest}</code></p>
-    <label className="check"><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/> I acknowledge the synthetic evaluation restrictions.</label>
+    <label className="check"><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/> I acknowledge the approved evaluation notice and synthetic evaluation restrictions.</label>
     <button type="button" disabled={busy||!accepted} onClick={()=>void mutate(false)}>Activate evaluation</button>
    </>}
    {current.state==='active'&&current.canClose&&<button type="button" disabled={busy} onClick={()=>void mutate(true)}>Freeze evaluation (retain records)</button>}
