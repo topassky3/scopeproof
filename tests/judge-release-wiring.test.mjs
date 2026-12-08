@@ -90,7 +90,7 @@ test('R65H2: frontend opt-in mounts original App only after active status, minim
  assert.match(gate,/!busy&&current\.state==='active'&&<App judgeRelease\/>/);
  assert.match(gate,/setCurrent\(held\)/);assert.match(gate,/FREEZE_EVALUATION/);
  assert.match(app,/judgeRelease&&\(data\?\.catalogMode!=='judge-release'/);
- assert.match(app,/setD35Mode\(data\?\.d35Mode==='staging-minimized'\|\|judgeRelease\)/);
+ assert.match(app,/if\(judgeRelease\)setD35Mode\(true\);else setD35Mode\(data\?\.d35Mode==='staging-minimized'\)/);
  assert.match(app,/minimized=\{d35Mode\}/);
  assert.match(app,/catalog\?'Current evidence reviewed'/);
 });
