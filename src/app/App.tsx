@@ -140,7 +140,7 @@ export function App({ localUsername, csrfToken, onLogout, loggingOut, sessionErr
         if(judgeRelease&&(data?.catalogMode!=='judge-release'||data.catalogWritesEnabled!==true||loaded.issueKey!==clean))throw new Error('REVIEW_INSPECTION_REQUIRED');
         if(!judgeRelease&&data?.catalogMode==='judge-release')throw new Error('REVIEW_INSPECTION_REQUIRED');
         if(!readReviewForUse(loaded).ok || (catalogResponse&&!catalogValid(loaded,false))) throw new Error('REVIEW_INSPECTION_REQUIRED');
-        setD35Mode(data?.d35Mode==='staging-minimized'||judgeRelease);
+        if(judgeRelease)setD35Mode(true);else setD35Mode(data?.d35Mode==='staging-minimized');
         setHostedCatalog(catalogResponse);setCatalogWritesEnabled(catalogResponse&&data.catalogWritesEnabled===true);
         setIssueKey(loaded.issueKey);setInputKey(loaded.issueKey);setReview(loaded);
       }
